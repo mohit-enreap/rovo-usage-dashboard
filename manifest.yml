@@ -1,0 +1,38 @@
+modules:
+  jira:globalPage:
+    - key: rovo-usage-dashboard-hello-world-page
+      resource: main
+      resolver:
+        function: resolver
+      title: Rovo usage
+  scheduledTrigger:
+    - key: rovo-snapshot-hourly
+      function: snapshot
+      interval: hour
+    - key: rovo-directory-daily
+      function: directory
+      interval: day
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: snapshot
+      handler: index.snapshot
+    - key: directory
+      handler: index.directory
+resources:
+  - key: main
+    path: static/hello-world/build
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/512e1148-63a1-4f9c-95a2-3418ffcc0c31
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-user
+  external:
+    fetch:
+      backend:
+        - api.atlassian.com
