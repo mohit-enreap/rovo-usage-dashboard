@@ -4215,6 +4215,423 @@ function MessagePage({ icon, title, children, action }) {
 }
 
 /* =====================================================================
+   Setup — connect this site's own Atlassian organization
+   ---------------------------------------------------------------------
+   Each site that installs the app enters ITS OWN organization ID and
+   organization API key here. The backend tests them with one read-only
+   call before saving, stores the key encrypted for this installation
+   only, and never sends it back to the browser.
+   ===================================================================== */
+
+// One row of the group checklist: found / missing / couldn't check.
+function GroupRow({ g }) {
+  const state =
+    g.exists === true ? "found" : g.exists === false ? "missing" : "unknown";
+  return (
+    <li className={`setup-group setup-group--${state}`}>
+      <span className="setup-group__icon" aria-hidden="true">
+        <Icon
+          name={
+            state === "found" ? "check" : state === "missing" ? "error" : "info"
+          }
+          size={18}
+        />
+      </span>
+      <span className="setup-group__text">
+        <b className="mono-name">{g.name}</b>
+        <span className="subtle">
+          {state === "found"
+            ? "Found. Add or remove people in Atlassian Administration → Directory → Groups"
+            : state === "missing"
+              ? "Missing: create it in Atlassian Administration → Directory → Groups"
+              : "Couldn't check this group"}
+        </span>
+      </span>
+    </li>
+  );
+}
+
+function GroupChecklist({ groups, onRecheck, busy }) {
+  return (
+    <div className="setup-block">
+      <h3>Access groups</h3>
+      <p className="subtle">
+        <b>rovo-usage-viewers</b> can see the dashboard.{" "}
+        <b>rovo-usage-admins</b> can also upload exports, manage alerts and this
+        connection. Add or remove people in these groups any time.
+      </p>
+      <ul className="setup-groups">
+        {(groups || []).map((g) => (
+          <GroupRow key={g.name} g={g} />
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="btn btn--subtle"
+        onClick={onRecheck}
+        disabled={busy}
+      >
+        <Icon name="refresh" size={16} /> Check again
+      </button>
+    </div>
+  );
+}
+
+// The org ID + API key form. Used on first setup and to replace the key.
+function ConnectionForm({ initialOrgId, onSaved, onCancel }) {
+  const [orgId, setOrgId] = useState(initialOrgId || "");
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+
+  const save = async () => {
+    setErr(null);
+    if (!orgId.trim() || !apiKey.trim()) {
+      setErr("Enter both the organization ID and the API key.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await invoke("saveOrgConnection", { orgId, apiKey });
+      if (r?.denied)
+        throw new Error("Only Jira admins and rovo-usage-admins can do this.");
+      if (!r?.ok) throw new Error(r?.error || "Couldn't connect.");
+      setApiKey("");
+      if (onSaved) onSaved();
+    } catch (e) {
+      setErr(e.message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="setup-block">
+      <h3>Connect your organization</h3>
+      <ol className="steps">
+        <li>
+          <span>
+            In <b>Atlassian Administration</b>, open <b>Settings → API keys</b>.
+          </span>
+        </li>
+        <li>
+          <span>
+            Select <b>Create API key</b> and leave <b>scopes off</b> (usage data
+            needs a key without scopes).
+          </span>
+        </li>
+        <li>
+          <span>
+            Copy the organization ID and the key into the fields below.
+          </span>
+        </li>
+      </ol>
+      <div className="setup-form">
+        <div className="field">
+          <label htmlFor="setup-org" className="field__label">
+            Organization ID
+          </label>
+          <input
+            id="setup-org"
+            className="input input--wide"
+            value={orgId}
+            onChange={(e) => setOrgId(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={64}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="setup-key" className="field__label">
+            Organization API key
+          </label>
+          <input
+            id="setup-key"
+            className="input input--wide"
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            autoComplete="new-password"
+            spellCheck={false}
+          />
+          <span className="field__help">
+            Stored encrypted for this site only and never shown again. The app
+            only reads usage: it can't change limits, users or settings.
+          </span>
+        </div>
+      </div>
+      {err && (
+        <SectionMessage appearance="error" title="Couldn't connect">
+          {err}
+        </SectionMessage>
+      )}
+      <div className="alerts__actions setup-actions">
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={save}
+          disabled={busy}
+        >
+          {busy ? "Testing the key…" : "Test and save"}
+        </button>
+        {onCancel && (
+          <button
+            type="button"
+            className="btn btn--subtle"
+            onClick={onCancel}
+            disabled={busy}
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Loads getConnectionStatus; shared by the Setup page and the Admin card.
+function useConnectionStatus() {
+  const [st, setSt] = useState({ loading: true });
+  const load = useCallback(() => {
+    setSt((s) => ({ ...s, loading: true, error: null }));
+    invoke("getConnectionStatus")
+      .then((d) => setSt({ loading: false, data: d }))
+      .catch((e) => setSt({ loading: false, error: e.message }));
+  }, []);
+  useEffect(load, [load]);
+  return [st, load];
+}
+
+// Full-page setup, shown before the organization is connected (or to a
+// Jira admin who isn't in either group yet).
+function SetupPage({ onDone }) {
+  const [st, reload] = useConnectionStatus();
+  const d = st.data;
+
+  if (st.loading && !d) return <LoadingPage />;
+  if (st.error || d?.denied) {
+    return (
+      <MessagePage icon="lock" title="Rovo usage isn't set up yet">
+        {st.error ||
+          "A Jira admin or a member of rovo-usage-admins needs to open this page once to connect your organization."}
+      </MessagePage>
+    );
+  }
+
+  const viewerReady = d.groups?.some(
+    (g) => g.name === "rovo-usage-viewers" && g.exists,
+  );
+
+  return (
+    <div className="page">
+      <header className="header">
+        <div className="header__title">
+          <div>
+            <h1>Set up Rovo usage</h1>
+            <p className="subtle">
+              Two short steps. You only do this once for this site.
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <section className="card setup">
+        <GroupChecklist
+          groups={d.groups}
+          onRecheck={reload}
+          busy={st.loading}
+        />
+        <hr className="setup-sep" />
+        {d.configured ? (
+          <div className="setup-block">
+            <h3>Organization connected</h3>
+            <SectionMessage appearance="success" title="Connected">
+              Organization <span className="mono">{d.orgId}</span> was connected{" "}
+              {dateTimeOf(d.connectedAt)}.
+              {!d.you?.viewer &&
+                " To see the dashboard yourself, add your account to rovo-usage-viewers or rovo-usage-admins, then reload."}
+            </SectionMessage>
+            <div className="alerts__actions setup-actions">
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={onDone}
+              >
+                Open the dashboard
+              </button>
+            </div>
+          </div>
+        ) : (
+          <ConnectionForm onSaved={onDone} />
+        )}
+        {!viewerReady && d.configured && (
+          <p className="subtle small">
+            Nobody can see the dashboard until rovo-usage-viewers or
+            rovo-usage-admins has members.
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// Admin tab card: connection status, replace the key, disconnect.
+function ConnectionCard({ onChanged }) {
+  const [st, reload] = useConnectionStatus();
+  const [mode, setMode] = useState("view"); // view | replace | disconnect
+  const [wipe, setWipe] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const d = st.data;
+
+  if (d?.denied) return null;
+  if (st.loading && !d)
+    return (
+      <Card title="Organization connection">
+        <div className="rows-skeleton">
+          <span />
+        </div>
+      </Card>
+    );
+  if (st.error)
+    return (
+      <Card title="Organization connection">
+        <SectionMessage appearance="error" title="Couldn't load the connection">
+          {st.error}
+        </SectionMessage>
+      </Card>
+    );
+
+  const disconnect = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await invoke("removeOrgConnection", { deleteData: wipe });
+      if (r?.denied) throw new Error("You don't have permission to do this.");
+      if (onChanged) onChanged();
+    } catch (e) {
+      setErr(e.message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      title="Organization connection"
+      description="The Atlassian organization this site reads usage from. Only this site can use the key."
+    >
+      <dl className="conn">
+        <div>
+          <dt>Status</dt>
+          <dd>
+            {d.configured ? (
+              <Lozenge appearance="success">Connected</Lozenge>
+            ) : (
+              <Lozenge appearance="removed">Not connected</Lozenge>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Organization ID</dt>
+          <dd className="mono">{d.orgId || "—"}</dd>
+        </div>
+        <div>
+          <dt>Connected</dt>
+          <dd>{dateTimeOf(d.connectedAt)}</dd>
+        </div>
+        <div>
+          <dt>Last usage sync</dt>
+          <dd>{dateTimeOf(d.lastUsageSync)}</dd>
+        </div>
+        <div>
+          <dt>People in directory</dt>
+          <dd>{d.people != null ? num.format(d.people) : "—"}</dd>
+        </div>
+      </dl>
+
+      <ul className="setup-groups">
+        {(d.groups || []).map((g) => (
+          <GroupRow key={g.name} g={g} />
+        ))}
+      </ul>
+
+      {mode === "view" && (
+        <div className="alerts__actions setup-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setMode("replace")}
+          >
+            Replace key
+          </button>
+          <button
+            type="button"
+            className="btn btn--subtle"
+            onClick={() => setMode("disconnect")}
+          >
+            Disconnect
+          </button>
+          <button type="button" className="btn btn--subtle" onClick={reload}>
+            <Icon name="refresh" size={16} /> Refresh
+          </button>
+        </div>
+      )}
+
+      {mode === "replace" && (
+        <ConnectionForm
+          initialOrgId={d.orgId}
+          onCancel={() => setMode("view")}
+          onSaved={() => {
+            setMode("view");
+            reload();
+            if (onChanged) onChanged();
+          }}
+        />
+      )}
+
+      {mode === "disconnect" && (
+        <SectionMessage
+          appearance="warning"
+          title="Disconnect this organization?"
+        >
+          The app stops reading usage until someone connects again. Also revoke
+          the key in Atlassian Administration if you no longer need it.
+          <label className="check setup-wipe">
+            <input
+              type="checkbox"
+              checked={wipe}
+              onChange={(e) => setWipe(e.target.checked)}
+            />
+            <span>
+              Also delete stored usage, history, uploaded exports and agent
+              names
+            </span>
+          </label>
+          {err && <p className="t-danger">{err}</p>}
+          <div className="alerts__actions setup-actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={disconnect}
+              disabled={busy}
+            >
+              {busy ? "Disconnecting…" : "Disconnect"}
+            </button>
+            <button
+              type="button"
+              className="btn btn--subtle"
+              onClick={() => setMode("view")}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+          </div>
+        </SectionMessage>
+      )}
+    </Card>
+  );
+}
+
+/* =====================================================================
    App
    ===================================================================== */
 
@@ -4278,15 +4695,37 @@ export default function App() {
     setState((s) => ({ ...s, loading: true, error: null }));
     setRanges({});
     try {
+      // 1. Who is this, and is the organization connected yet?
+      const role = await invoke("getRole");
+      if (!role?.configured || (!role?.viewer && role?.setup)) {
+        // Not connected yet, or a Jira admin who isn't in either group:
+        // admins get the Setup page, everyone else a short message.
+        setState({
+          loading: false,
+          role,
+          setup: !!role?.setup,
+          notConfigured: !role?.configured,
+        });
+        return;
+      }
+      // 2. Live numbers for the dashboard.
       const data = await invoke("getRovoMeter");
       if (data?.denied) {
         setState({ loading: false, denied: true });
         return;
       }
+      if (data?.notConfigured) {
+        setState({
+          loading: false,
+          role,
+          setup: !!role?.setup,
+          notConfigured: true,
+        });
+        return;
+      }
       loadActors();
-      const [history, role, agentData] = await Promise.all([
+      const [history, agentData] = await Promise.all([
         invoke("getHistory"),
-        invoke("getRole"),
         invoke("getAgentData"),
       ]);
       setState({
@@ -4336,6 +4775,15 @@ export default function App() {
     [state.history],
   );
 
+  if (state.setup) return <SetupPage onDone={load} />;
+  if (state.notConfigured) {
+    return (
+      <MessagePage icon="lock" title="Rovo usage isn't set up yet">
+        A Jira admin needs to open this page once to connect your organization.
+        Then ask them to add you to the <b>rovo-usage-viewers</b> group.
+      </MessagePage>
+    );
+  }
   if (state.denied) {
     return (
       <MessagePage icon="lock" title="You don't have access to Rovo usage">
@@ -4744,6 +5192,7 @@ export default function App() {
           hidden={tab !== "admin"}
           className="admin-grid"
         >
+          <ConnectionCard onChanged={load} />
           <AlertsCard />
           <UsageUpload
             resetDate={meter.resetDate}

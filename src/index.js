@@ -1,11 +1,45 @@
 import Resolver from "@forge/resolver";
 import { fetch, asApp, route } from "@forge/api";
-import { kvs } from "@forge/kvs";
+import { kvs, WhereConditions } from "@forge/kvs";
 
 const resolver = new Resolver();
 const UUID = "[0-9a-f-]{36}";
-const orgBase = () =>
-  `https://api.atlassian.com/admin/v1/orgs/${process.env.ORG_ID}`;
+
+// =====================================================================
+// Organization connection (one per installation)
+// ---------------------------------------------------------------------
+// Every site that installs this app connects ITS OWN Atlassian
+// organization: an admin enters the org ID and an organization API key
+// on the Setup screen. Forge keeps app storage separate for each
+// installation, so one customer can never read another customer's key
+// or data.
+//   "org:id"      -> the organization ID (plain storage)
+//   "org:apiKey"  -> the API key (kvs.setSecret: encrypted, never sent
+//                    back to the browser, never written to logs)
+//   "org:meta"    -> who connected it and when
+// =====================================================================
+const ORG_ID_KEY = "org:id";
+const ORG_SECRET_KEY = "org:apiKey";
+const ORG_META_KEY = "org:meta";
+const NOT_CONFIGURED = "NOT_CONFIGURED";
+// Org IDs look like "0194082j-8bcd-18d6-...": letters, digits and dashes.
+const ORG_ID_RE = /^[0-9a-z][0-9a-z-]{19,63}$/i;
+// Organization API keys are long tokens without spaces.
+const API_KEY_RE = /^[A-Za-z0-9_\-=.+/]{20,1024}$/;
+
+// Returns { orgId, apiKey } for THIS installation, or null before setup.
+async function getOrgConfig() {
+  const orgId = await kvs.get(ORG_ID_KEY);
+  if (!orgId) return null;
+  const apiKey = await kvs.getSecret(ORG_SECRET_KEY);
+  return apiKey ? { orgId, apiKey } : null;
+}
+
+async function requireOrgConfig() {
+  const cfg = await getOrgConfig();
+  if (!cfg) throw new Error(NOT_CONFIGURED);
+  return cfg;
+}
 
 // The only non-GET method in this app, used for ONE read-only lookup: usage/search.
 const READ_ONLY_SEARCH_METHOD = "POST";
@@ -21,14 +55,17 @@ const ALLOWED = Object.freeze([
   },
 ]);
 
-async function orgRequest(method, path, body) {
+// The single place this app talks to the Atlassian organization API.
+// `cfg` is the installation's own { orgId, apiKey }.
+async function orgRequest(cfg, method, path, body) {
   if (!ALLOWED.some((r) => r.method === method && r.re.test(path))) {
     throw new Error("Blocked: request is not on the read-only allowlist");
   }
-  const res = await fetch(`${orgBase()}${path}`, {
+  const url = `https://api.atlassian.com/admin/v1/orgs/${encodeURIComponent(cfg.orgId)}${path}`;
+  const res = await fetch(url, {
     method,
     headers: {
-      Authorization: `Bearer ${process.env.ORG_API_KEY}`,
+      Authorization: `Bearer ${cfg.apiKey}`,
       Accept: "application/json",
       ...(body ? { "Content-Type": "application/json" } : {}),
     },
@@ -38,10 +75,10 @@ async function orgRequest(method, path, body) {
   return res.json();
 }
 
-const get = (path) => orgRequest("GET", path);
+const get = (cfg, path) => orgRequest(cfg, "GET", path);
 
 // Builds the ONLY request body this app ever sends to the org: a list of account IDs to look up.
-async function usageSearch(meterId, ids) {
+async function usageSearch(cfg, meterId, ids) {
   const valid =
     Array.isArray(ids) &&
     ids.length >= 1 &&
@@ -49,6 +86,7 @@ async function usageSearch(meterId, ids) {
     ids.every((i) => typeof i === "string" && i.length > 0 && i.length < 200);
   if (!valid) throw new Error("Invalid account ID batch");
   return orgRequest(
+    cfg,
     READ_ONLY_SEARCH_METHOD,
     `/meters/${meterId}/usage/search`,
     { filters: { accountIds: ids } },
@@ -56,21 +94,51 @@ async function usageSearch(meterId, ids) {
 }
 
 // Turns Atlassian's full "next page" URL into an allowlisted path, after checking it's the same org's /users.
-function nextUsersPath(next) {
+function nextUsersPath(cfg, next) {
   if (!next) return null;
   const u = new URL(next);
   if (
     u.hostname !== "api.atlassian.com" ||
-    u.pathname !== `/admin/v1/orgs/${process.env.ORG_ID}/users`
+    u.pathname !== `/admin/v1/orgs/${cfg.orgId}/users`
   ) {
     throw new Error("Unexpected next-page link");
   }
   return `/users${u.search}`;
 }
 
-// ---------- access groups: fail closed ----------
-async function inGroup(accountId, group) {
-  if (!accountId) return false;
+// Turns an org API error into advice an admin can act on.
+function connectionHint(message) {
+  const status = Number(String(message).match(/\d{3}/)?.[0]);
+  if (status === 401)
+    return "The API key was rejected. Use an organization API key from Atlassian Administration, not a personal API token.";
+  if (status === 403)
+    return "The key isn't allowed to read usage. Create an organization API key WITHOUT scopes.";
+  if (status === 404)
+    return "Organization not found. Check the organization ID.";
+  if (status === 429)
+    return "Atlassian is rate-limiting requests. Wait a minute and try again.";
+  return `Couldn't reach the organization API (${message}).`;
+}
+
+// =====================================================================
+// Access groups: fail closed
+// ---------------------------------------------------------------------
+//   rovo-usage-viewers -> see the dashboard
+//   rovo-usage-admins  -> see the dashboard + Admin tab (setup, uploads, alerts)
+//   Jira site admins   -> can always open Setup, so a fresh install with
+//                         no groups yet never gets stuck. They see the
+//                         data only if they are also in one of the groups.
+// Customers create the two groups themselves after installing.
+// =====================================================================
+const ADMIN_GROUP = "rovo-usage-admins";
+const VIEWER_GROUP = "rovo-usage-viewers";
+// Default admin group names on Atlassian sites. A Jira site admin is in at least one.
+const SITE_ADMIN_GROUP_RE =
+  /^(site-admins|administrators|jira-administrators|jira-admins(-.+)?|org-admins)$/i;
+
+// Names of the groups a user belongs to ([] on any error).
+async function groupsOf(accountId) {
+  if (!accountId) return [];
   try {
     const res = await asApp().requestJira(
       route`/rest/api/3/user/groups?accountId=${accountId}`,
@@ -78,19 +146,47 @@ async function inGroup(accountId, group) {
     );
     if (!res.ok) {
       console.log(`group check failed: ${res.status}`);
-      return false;
+      return [];
     }
     const groups = await res.json();
-    return Array.isArray(groups) && groups.some((g) => g.name === group);
+    return Array.isArray(groups) ? groups.map((g) => g.name) : [];
   } catch (e) {
     console.log("group check error");
-    return false;
+    return [];
   }
 }
-const canView = (id) =>
-  inGroup(id, process.env.VIEWER_GROUP || "rovo-usage-viewers");
-const canAdmin = (id) =>
-  inGroup(id, process.env.ADMIN_GROUP || "rovo-usage-admins");
+
+async function rolesOf(accountId) {
+  const names = await groupsOf(accountId);
+  const admin = names.includes(ADMIN_GROUP);
+  const viewer = admin || names.includes(VIEWER_GROUP);
+  const siteAdmin = names.some((n) => SITE_ADMIN_GROUP_RE.test(n));
+  return { viewer, admin, siteAdmin, setup: admin || siteAdmin };
+}
+const canView = async (id) => (await rolesOf(id)).viewer;
+const canAdmin = async (id) => (await rolesOf(id)).admin;
+const canSetup = async (id) => (await rolesOf(id)).setup;
+
+// For the Setup checklist: does a group exist on this site?
+// Uses Jira's group picker (covered by the read:jira-user scope we already
+// have). Member counts would need the admin-level "manage:jira-configuration"
+// scope, so the app deliberately doesn't show them.
+async function groupStatus(name) {
+  try {
+    const res = await asApp().requestJira(
+      route`/rest/api/3/groups/picker?query=${name}&maxResults=50`,
+      { headers: { Accept: "application/json" } },
+    );
+    if (!res.ok) return { name, exists: null };
+    const body = await res.json();
+    const found = (body.groups || []).some(
+      (g) => String(g.name).toLowerCase() === name.toLowerCase(),
+    );
+    return { name, exists: found };
+  } catch (e) {
+    return { name, exists: null };
+  }
+}
 
 // ---------- agent accounts: email = <agentId>@connect.atlassian.com, name = agent name ----------
 const AGENT_UUID_RE = /^[0-9a-f-]{36}$/;
@@ -119,11 +215,12 @@ function dayKey(offset = 0) {
 }
 
 // ---------- meter + daily history ----------
-async function fetchMeter() {
-  const meters = await get("/meters?key=rovo-credits");
+async function fetchMeter(cfgIn) {
+  const cfg = cfgIn || (await requireOrgConfig());
+  const meters = await get(cfg, "/meters?key=rovo-credits");
   const meter = meters?.data?.[0];
   if (!meter?.id) throw new Error("Rovo credits meter not found");
-  const summary = await get(`/meters/${meter.id}/summary`);
+  const summary = await get(cfg, `/meters/${meter.id}/summary`);
   return { meter, summary };
 }
 
@@ -143,12 +240,13 @@ async function saveSnapshot({ meter, summary }) {
 // Note: tested Dec 2026, Atlassian's org user APIs do not return Rovo agent accounts.
 const CHUNK = 400;
 
-async function syncDirectory() {
+async function syncDirectory(cfgIn) {
+  const cfg = cfgIn || (await requireOrgConfig());
   const users = [];
   let path = "/users";
   let pages = 0;
   while (path && pages < 100) {
-    const page = await get(path);
+    const page = await get(cfg, path);
     for (const u of page.data || []) {
       users.push({
         id: u.account_id,
@@ -158,7 +256,7 @@ async function syncDirectory() {
         type: u.account_type || "",
       });
     }
-    path = nextUsersPath(page.links?.next);
+    path = nextUsersPath(cfg, page.links?.next);
     pages += 1;
   }
   const chunks = Math.ceil(users.length / CHUNK);
@@ -187,13 +285,14 @@ async function loadDirectory() {
 }
 
 // ---------- per-user usage (live), read-only lookup ----------
-async function syncUsage(meter) {
+async function syncUsage(meter, cfgIn) {
+  const cfg = cfgIn || (await requireOrgConfig());
   let dir = await loadDirectory();
-  if (!dir.length) dir = await syncDirectory();
+  if (!dir.length) dir = await syncDirectory(cfg);
   const ids = [...new Set(dir.map((u) => u.id).filter(Boolean))];
   const rows = [];
   for (let i = 0; i < ids.length; i += 100) {
-    const res = await usageSearch(meter.id, ids.slice(i, i + 100));
+    const res = await usageSearch(cfg, meter.id, ids.slice(i, i + 100));
     for (const r of res.data || []) {
       rows.push({
         id: r.accountId,
@@ -374,14 +473,16 @@ function cycleStartFromReset(resetDate) {
 }
 
 // ---------- resolvers (all gated) ----------
-resolver.define("getRole", async ({ context }) => ({
-  viewer: await canView(context.accountId),
-  admin: await canAdmin(context.accountId),
-}));
+resolver.define("getRole", async ({ context }) => {
+  const roles = await rolesOf(context.accountId);
+  return { ...roles, configured: !!(await kvs.get(ORG_ID_KEY)) };
+});
 
 resolver.define("getRovoMeter", async ({ context }) => {
   if (!(await canView(context.accountId))) return { denied: true };
-  const data = await fetchMeter();
+  const cfg = await getOrgConfig();
+  if (!cfg) return { notConfigured: true };
+  const data = await fetchMeter(cfg);
   await saveSnapshot(data);
   return data;
 });
@@ -410,8 +511,10 @@ resolver.define("getActors", async ({ context }) => {
   if (!(await canView(context.accountId))) return { denied: true };
   let usage = await kvs.get("usage:latest");
   if (!usage) {
-    const { meter } = await fetchMeter();
-    await syncUsage(meter);
+    const cfg = await getOrgConfig();
+    if (!cfg) return { notConfigured: true };
+    const { meter } = await fetchMeter(cfg);
+    await syncUsage(meter, cfg);
     usage = await kvs.get("usage:latest");
   }
   const dir = await loadDirectory();
@@ -476,7 +579,9 @@ resolver.define("saveCsvPart", async ({ payload, context }) => {
 resolver.define("finishCsvUpload", async ({ payload, context }) => {
   if (!(await canAdmin(context.accountId))) return { denied: true };
   const p = payload || {};
-  if (p.orgId !== process.env.ORG_ID)
+  const cfg = await getOrgConfig();
+  if (!cfg) throw new Error("Connect your organization in Setup first");
+  if (p.orgId !== cfg.orgId)
     throw new Error("This export belongs to a different organization");
   if (!Array.isArray(p.cycles) || !p.cycles.length || p.cycles.length > 12)
     throw new Error("Invalid cycles");
@@ -884,8 +989,8 @@ const DEFAULT_ALERT_CONFIG = Object.freeze({
   recipients: { admins: true, viewers: false, watchers: true },
 });
 
-const adminGroup = () => process.env.ADMIN_GROUP || "rovo-usage-admins";
-const viewerGroup = () => process.env.VIEWER_GROUP || "rovo-usage-viewers";
+const adminGroup = () => ADMIN_GROUP;
+const viewerGroup = () => VIEWER_GROUP;
 
 async function loadAlertConfig() {
   const saved = (await kvs.get("alerts:config")) || {};
@@ -1135,7 +1240,10 @@ resolver.define("sendTestAlert", async ({ payload, context }) => {
       ok: false,
       error: "Choose at least one group of people to email.",
     };
-  const n = alertNumbers(await fetchMeter());
+  const cfg = await getOrgConfig();
+  if (!cfg)
+    return { ok: false, error: "Connect your organization in Setup first." };
+  const n = alertNumbers(await fetchMeter(cfg));
   const r = await sendAlertEmail(config, "Rovo credits: test alert", [
     "This is a test of Rovo usage alerts. If you can read this, alerts will reach you.",
     `Right now ${fmt(n.used)} of ${fmt(n.allowance)} credits are used (${Math.round(n.pct)}%).`,
@@ -1154,13 +1262,142 @@ resolver.define("sendTestAlert", async ({ payload, context }) => {
   return r;
 });
 
+// =====================================================================
+// Setup: connect / check / disconnect the organization
+// =====================================================================
+
+// Every key this app stores about an organization's usage. Cleared when
+// the installation switches to a different organization or disconnects
+// with "also delete data", so numbers from two orgs never mix.
+const ORG_DATA_PREFIXES = Object.freeze([
+  "day:",
+  "uday:",
+  "dir:",
+  "usage:",
+  "csv:",
+  "agents:",
+  "alerts:state",
+]);
+
+async function wipeOrgData() {
+  let deleted = 0;
+  for (const prefix of ORG_DATA_PREFIXES) {
+    // Delete page by page; deleted keys drop out of the next query.
+    for (let round = 0; round < 200; round += 1) {
+      const page = await kvs
+        .query()
+        .where("key", WhereConditions.beginsWith(prefix))
+        .limit(100)
+        .getMany();
+      if (!page.results.length) break;
+      await Promise.all(page.results.map((r) => kvs.delete(r.key)));
+      deleted += page.results.length;
+    }
+  }
+  console.log(`org data cleared: ${deleted} keys`); // count only
+}
+
+resolver.define("getConnectionStatus", async ({ context }) => {
+  const roles = await rolesOf(context.accountId);
+  if (!roles.setup) return { denied: true };
+  const meta = (await kvs.get(ORG_META_KEY)) || null;
+  const configured = !!(await getOrgConfig());
+  const [usage, dirMeta, groups] = await Promise.all([
+    kvs.get("usage:latest"),
+    kvs.get("dir:meta"),
+    Promise.all([groupStatus(ADMIN_GROUP), groupStatus(VIEWER_GROUP)]),
+  ]);
+  return {
+    configured,
+    orgId: configured ? meta?.orgId || (await kvs.get(ORG_ID_KEY)) : null,
+    connectedAt: meta?.connectedAt || null,
+    lastUsageSync: usage?.at || null,
+    lastDirectorySync: dirMeta?.at || null,
+    people: dirMeta?.count ?? null,
+    groups,
+    you: roles,
+  };
+});
+
+// Tests the org ID + key with ONE read-only call, and saves them only if it works.
+resolver.define("saveOrgConnection", async ({ payload, context }) => {
+  if (!(await canSetup(context.accountId))) return { denied: true };
+  const orgId = String(payload?.orgId || "").trim();
+  const apiKey = String(payload?.apiKey || "").trim();
+  if (!ORG_ID_RE.test(orgId))
+    return {
+      ok: false,
+      error:
+        "That doesn't look like an organization ID. Copy it from Atlassian Administration → Settings → API keys.",
+    };
+  if (!API_KEY_RE.test(apiKey))
+    return {
+      ok: false,
+      error: "That doesn't look like an organization API key.",
+    };
+
+  const cfg = { orgId, apiKey };
+  let meter;
+  try {
+    const meters = await get(cfg, "/meters?key=rovo-credits");
+    meter = meters?.data?.[0];
+  } catch (e) {
+    return { ok: false, error: connectionHint(e.message) };
+  }
+  if (!meter?.id)
+    return {
+      ok: false,
+      error:
+        "The key works, but this organization has no Rovo credits meter yet.",
+    };
+
+  // Switching to a different organization: clear the old org's numbers first.
+  const previous = await kvs.get(ORG_META_KEY);
+  if (previous?.orgId && previous.orgId !== orgId) await wipeOrgData();
+
+  await kvs.set(ORG_ID_KEY, orgId);
+  await kvs.setSecret(ORG_SECRET_KEY, apiKey);
+  await kvs.set(ORG_META_KEY, {
+    orgId,
+    connectedAt: new Date().toISOString(),
+    connectedBy: context.accountId,
+  });
+  console.log("organization connected"); // never log the ID or key
+
+  // Save today's totals right away so the dashboard isn't empty.
+  // People and history fill in on the first page load / hourly run.
+  try {
+    const summary = await get(cfg, `/meters/${meter.id}/summary`);
+    await saveSnapshot({ meter, summary });
+  } catch (e) {
+    console.log("first snapshot failed; the hourly run will retry");
+  }
+  return { ok: true };
+});
+
+// Removes the key. With { deleteData: true } also clears all stored usage.
+resolver.define("removeOrgConnection", async ({ payload, context }) => {
+  if (!(await canSetup(context.accountId))) return { denied: true };
+  await kvs.deleteSecret(ORG_SECRET_KEY);
+  await kvs.delete(ORG_ID_KEY);
+  await kvs.delete(ORG_META_KEY);
+  if (payload?.deleteData) await wipeOrgData();
+  console.log("organization disconnected");
+  return { ok: true };
+});
+
 export const handler = resolver.getDefinitions();
 
 // Hourly: org total + per-user usage. Runs as the app; returns nothing to anyone.
 export const snapshot = async () => {
-  const data = await fetchMeter();
+  const cfg = await getOrgConfig();
+  if (!cfg) {
+    console.log("snapshot skipped: organization not connected yet");
+    return;
+  }
+  const data = await fetchMeter(cfg);
   await saveSnapshot(data);
-  await syncUsage(data.meter);
+  await syncUsage(data.meter, cfg);
   // Alerts must never break the snapshot, so errors are only logged.
   try {
     await checkAlerts(data);
@@ -1171,5 +1408,10 @@ export const snapshot = async () => {
 
 // Daily: refresh people from the org directory.
 export const directory = async () => {
-  await syncDirectory();
+  const cfg = await getOrgConfig();
+  if (!cfg) {
+    console.log("directory sync skipped: organization not connected yet");
+    return;
+  }
+  await syncDirectory(cfg);
 };
