@@ -32,7 +32,8 @@ permissions:
   scopes:
     - storage:app
     - read:jira-user
+    - send:notification:jira
   external:
     fetch:
       backend:
-        - api.atlassian.com
+        - address: api.atlassian.com

@@ -110,6 +110,14 @@ function agentNamesFromDirectory(dir) {
   return names;
 }
 
+// ---------- date helpers ----------
+const DAY_MS = 86400000;
+
+// "YYYY-MM-DD" (UTC) for today plus `offset` days, e.g. dayKey(-1) = yesterday.
+function dayKey(offset = 0) {
+  return new Date(Date.now() + offset * DAY_MS).toISOString().slice(0, 10);
+}
+
 // ---------- meter + daily history ----------
 async function fetchMeter() {
   const meters = await get("/meters?key=rovo-credits");
@@ -201,7 +209,95 @@ async function syncUsage(meter) {
     resetDate: meter.resetDate,
     rows,
   });
+  await savePersonDay(rows, meter.resetDate);
   console.log(`usage synced: ${rows.length} accounts`); // count only
+}
+
+// ---------- per-person daily snapshots (for the trend line per person) ----------
+// Every hourly run overwrites TODAY's snapshot, so the last run of the day
+// becomes that day's end-of-day value. Each snapshot is a list of
+// [accountId, usageSoFarThisCycle] pairs for people with usage > 0, split
+// into chunks so no single storage value gets too large.
+// Keys: "uday:<YYYY-MM-DD>:meta" and "uday:<YYYY-MM-DD>:<chunk>".
+const PERSON_DAY_CHUNK = 2000; // pairs per stored value (~70 KB)
+const PERSON_DAY_KEEP = 40; // days of per-person history to keep
+const TREND_DAYS = 14; // days shown in the People table
+
+async function savePersonDay(rows, resetDate) {
+  const day = dayKey(0);
+  const pairs = rows.filter((r) => r.usage > 0).map((r) => [r.id, r.usage]);
+  const chunks = Math.max(1, Math.ceil(pairs.length / PERSON_DAY_CHUNK));
+  for (let i = 0; i < chunks; i += 1) {
+    await kvs.set(
+      `uday:${day}:${i}`,
+      pairs.slice(i * PERSON_DAY_CHUNK, (i + 1) * PERSON_DAY_CHUNK),
+    );
+  }
+  await kvs.set(`uday:${day}:meta`, {
+    chunks,
+    resetDate,
+    at: new Date().toISOString(),
+  });
+
+  // Housekeeping: remove snapshots that have aged out. We sweep a few days
+  // past the limit in case an hourly run was missed.
+  for (let back = PERSON_DAY_KEEP; back < PERSON_DAY_KEEP + 5; back += 1) {
+    const old = dayKey(-back);
+    const meta = await kvs.get(`uday:${old}:meta`);
+    if (!meta) continue;
+    for (let i = 0; i < meta.chunks; i += 1)
+      await kvs.delete(`uday:${old}:${i}`);
+    await kvs.delete(`uday:${old}:meta`);
+  }
+}
+
+// Loads one day's snapshot as { resetDate, usage: Map(accountId -> usage) },
+// or null when there is no snapshot for that day.
+async function loadPersonDay(day) {
+  const meta = await kvs.get(`uday:${day}:meta`);
+  if (!meta) return null;
+  const parts = await Promise.all(
+    Array.from({ length: meta.chunks }, (_, i) => kvs.get(`uday:${day}:${i}`)),
+  );
+  const usage = new Map();
+  for (const part of parts) for (const [id, u] of part || []) usage.set(id, u);
+  return { resetDate: meta.resetDate, usage };
+}
+
+/*
+ * Builds a per-person list of daily credits for the last TREND_DAYS days.
+ * Daily credits = today's running total minus yesterday's running total.
+ * When the cycle resets between two days, the running total starts again
+ * from zero, so that day's credits are simply the new running total.
+ * Days without a snapshot are null (drawn as a gap).
+ */
+async function buildTrends(ids) {
+  const days = [];
+  for (let i = TREND_DAYS; i >= 0; i -= 1) days.push(dayKey(-i)); // +1 day for the first diff
+  const snaps = await Promise.all(days.map((d) => loadPersonDay(d)));
+
+  const trends = {};
+  for (const id of ids) {
+    const series = [];
+    for (let i = 1; i < snaps.length; i += 1) {
+      const prev = snaps[i - 1];
+      const cur = snaps[i];
+      if (!cur) {
+        series.push(null);
+        continue;
+      }
+      const now = cur.usage.get(id) || 0;
+      if (!prev) {
+        series.push(null);
+        continue;
+      }
+      const sameCycle = String(prev.resetDate) === String(cur.resetDate);
+      const before = sameCycle ? prev.usage.get(id) || 0 : 0;
+      series.push(Math.max(0, now - before));
+    }
+    trends[id] = series;
+  }
+  return { days: days.slice(1), trends };
 }
 
 // ---------- CSV upload (agent credits): app storage only, no org calls ----------
@@ -261,6 +357,16 @@ function agentLabel(id, names = {}) {
   return { name: `Agent ${id.slice(0, 8)}…`, named: false };
 }
 
+// Feature names arrive as written in the CSV export ("Unknown" when blank).
+// Machine-style names such as "rovo_chat" are turned into "Rovo chat".
+function featureLabel(id) {
+  const s = String(id || "Unknown").trim();
+  if (/[_-]/.test(s) && !/\s/.test(s)) {
+    return s.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+  }
+  return s;
+}
+
 function cycleStartFromReset(resetDate) {
   const d = new Date(resetDate);
   d.setUTCMonth(d.getUTCMonth() - 1);
@@ -280,14 +386,23 @@ resolver.define("getRovoMeter", async ({ context }) => {
   return data;
 });
 
+// Returns one end-of-day snapshot per day for the last HISTORY_DAYS days.
+// 70 days covers the current cycle AND the previous one, which the page
+// uses for "vs last cycle" and the weekly pattern. The reads run in
+// parallel so the extra days don't slow the page down.
+const HISTORY_DAYS = 70;
+
 resolver.define("getHistory", async ({ context }) => {
   if (!(await canView(context.accountId))) return { denied: true };
-  const days = [];
-  for (let i = 34; i >= 0; i -= 1) {
-    const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
-    const rec = await kvs.get(`day:${d}`);
-    if (rec) days.push({ day: d, ...rec });
+  const dates = [];
+  for (let i = HISTORY_DAYS - 1; i >= 0; i -= 1) {
+    dates.push(dayKey(-i));
   }
+  const records = await Promise.all(dates.map((d) => kvs.get(`day:${d}`)));
+  const days = [];
+  records.forEach((rec, i) => {
+    if (rec) days.push({ day: dates[i], ...rec });
+  });
   return days;
 });
 
@@ -321,10 +436,16 @@ resolver.define("getActors", async ({ context }) => {
     })
     .sort((a, b) => b.usage - a.usage);
 
+  // Daily credits per person for the trend line in the People table.
+  // Each row gets `trend`: TREND_DAYS numbers (or null for missing days).
+  const { days: trendDays, trends } = await buildTrends(rows.map((r) => r.id));
+  for (const r of rows) r.trend = trends[r.id];
+
   const sumUsers = rows.reduce((t, r) => t + r.usage, 0);
   const orgTotal = today?.used ?? null;
   return {
     at: usage?.at,
+    trendDays,
     rows,
     // People with no usage this cycle; agent accounts are not people, so they are left out.
     zeroUsers: (usage?.rows || []).filter(
@@ -422,40 +543,32 @@ resolver.define("saveAgentNames", async ({ payload, context }) => {
   return { ok: true, count };
 });
 
-resolver.define("getAgentData", async ({ context }) => {
-  if (!(await canView(context.accountId))) return { denied: true };
-  const meta = await kvs.get("csv:meta");
-  const cycles = Object.keys(meta?.cycles || {}).sort();
-  if (!cycles.length) return { empty: true };
-
-  const usage = await kvs.get("usage:latest");
-  const today = await kvs.get(`day:${new Date().toISOString().slice(0, 10)}`);
-  const resetDate = usage?.resetDate || today?.resetDate;
-  const current = resetDate ? cycleStartFromReset(resetDate) : null;
-  const cycle = current && meta.cycles[current] ? current : cycles.at(-1);
-  const info = meta.cycles[cycle];
-
-  const entries = [];
-  for (let i = 0; i < info.parts; i += 1)
-    entries.push(...((await kvs.get(`csv:${cycle}:${i}`)) || []));
-
-  const seen = (await kvs.get("agents:seen")) || {};
-  const dir = await loadDirectory();
-  const uploadedNames = await kvs.get("agents:names");
-  // Uploaded export first; directory names win if Atlassian ever starts returning agent accounts.
-  const agentNames = {
-    ...(uploadedNames?.names || {}),
-    ...agentNamesFromDirectory(dir),
-  };
-
-  const people = new Map(dir.map((u) => [u.id, u.name]));
-  const personName = (id) =>
-    people.get(id) || `Unknown user (${id.slice(0, 12)}…)`;
-
+/*
+ * Groups export rows ([person, agent, feature, day, credits, runs]) into
+ * the totals the page shows: per agent (with who ran it), per person
+ * (which agents they used) and per Rovo feature. Shared by the
+ * "this cycle" view (getAgentData) and the 60/90-day view (getRangeData).
+ */
+function aggregateEntries(entries, { agentNames, seen, personName }) {
   const agents = new Map();
   const users = {};
+  // Feature totals: feature -> { credits, runs, people:Set, byAgent:Map }
+  const features = new Map();
   for (const e of entries) {
-    const [person, agent, , , credits, runs] = e;
+    const [person, agent, feature, , credits, runs] = e;
+
+    const f = features.get(feature) || {
+      credits: 0,
+      runs: 0,
+      people: new Set(),
+      byAgent: new Map(),
+    };
+    f.credits += credits;
+    f.runs += runs;
+    f.people.add(person);
+    f.byAgent.set(agent, (f.byAgent.get(agent) || 0) + credits);
+    features.set(feature, f);
+
     const a = agents.get(agent) || { credits: 0, runs: 0, byUser: new Map() };
     a.credits += credits;
     a.runs += runs;
@@ -508,6 +621,65 @@ resolver.define("getAgentData", async ({ context }) => {
       .sort((x, y) => y.credits - x.credits);
   }
 
+  // Credits by Rovo feature (Chat, Search, agents, ...), with the top
+  // three agents that used each feature.
+  const featureRows = [...features.entries()]
+    .map(([id, f]) => ({
+      id,
+      name: featureLabel(id),
+      credits: f.credits,
+      runs: f.runs,
+      people: f.people.size,
+      topAgents: [...f.byAgent.entries()]
+        .sort((x, y) => y[1] - x[1])
+        .slice(0, 3)
+        .map(([aid, credits]) => ({
+          id: aid,
+          name: agentLabel(aid, agentNames).name,
+          credits,
+        })),
+    }))
+    .sort((x, y) => y.credits - x.credits);
+
+  return { agentRows, userAgents, featureRows };
+}
+
+resolver.define("getAgentData", async ({ context }) => {
+  if (!(await canView(context.accountId))) return { denied: true };
+  const meta = await kvs.get("csv:meta");
+  const cycles = Object.keys(meta?.cycles || {}).sort();
+  if (!cycles.length) return { empty: true };
+
+  const usage = await kvs.get("usage:latest");
+  const today = await kvs.get(`day:${new Date().toISOString().slice(0, 10)}`);
+  const resetDate = usage?.resetDate || today?.resetDate;
+  const current = resetDate ? cycleStartFromReset(resetDate) : null;
+  const cycle = current && meta.cycles[current] ? current : cycles.at(-1);
+  const info = meta.cycles[cycle];
+
+  const entries = [];
+  for (let i = 0; i < info.parts; i += 1)
+    entries.push(...((await kvs.get(`csv:${cycle}:${i}`)) || []));
+
+  const seen = (await kvs.get("agents:seen")) || {};
+  const dir = await loadDirectory();
+  const uploadedNames = await kvs.get("agents:names");
+  // Uploaded export first; directory names win if Atlassian ever starts returning agent accounts.
+  const agentNames = {
+    ...(uploadedNames?.names || {}),
+    ...agentNamesFromDirectory(dir),
+  };
+
+  const people = new Map(dir.map((u) => [u.id, u.name]));
+  const personName = (id) =>
+    people.get(id) || `Unknown user (${id.slice(0, 12)}…)`;
+
+  const { agentRows, userAgents, featureRows } = aggregateEntries(entries, {
+    agentNames,
+    seen,
+    personName,
+  });
+
   return {
     cycle,
     isCurrent: cycle === current,
@@ -519,7 +691,467 @@ resolver.define("getAgentData", async ({ context }) => {
     namesCount: uploadedNames?.count || 0,
     agents: agentRows,
     userAgents,
+    features: featureRows,
   };
+});
+
+// =====================================================================
+// Last 60 / 90 days, from uploaded usage exports
+// ---------------------------------------------------------------------
+// The Meters API only knows the current cycle, so the last 60 or 90
+// days come
+// from the CSV exports admins upload. Exports are stored per billing
+// cycle; this loads every stored cycle that overlaps the window, keeps
+// the rows whose day falls inside it, and returns people, agents,
+// features and daily totals for that window, plus which days the
+// exports actually cover (so the page can say when data is missing).
+// =====================================================================
+const RANGE_DAYS = Object.freeze([60, 90]);
+
+resolver.define("getRangeData", async ({ payload, context }) => {
+  if (!(await canView(context.accountId))) return { denied: true };
+  const days = Number(payload?.days);
+  if (!RANGE_DAYS.includes(days)) throw new Error("Choose 60 or 90 days");
+
+  const from = dayKey(-(days - 1));
+  const to = dayKey(0);
+  const meta = await kvs.get("csv:meta");
+  // A cycle that started up to ~31 days before `from` can still hold days in the window.
+  const earliestCycle = dayKey(-(days + 31));
+  const cycles = Object.keys(meta?.cycles || {})
+    .filter((c) => c >= earliestCycle && c <= to)
+    .sort();
+  if (!cycles.length) return { empty: true, days, from, to };
+
+  // Load all parts of all overlapping cycles in parallel.
+  const keys = [];
+  for (const c of cycles)
+    for (let i = 0; i < meta.cycles[c].parts; i += 1)
+      keys.push({ cycle: c, key: `csv:${c}:${i}` });
+  const parts = await Promise.all(keys.map((k) => kvs.get(k.key)));
+  const entries = [];
+  const perCycle = new Map(); // cycle start -> credits inside the window
+  parts.forEach((part, i) => {
+    for (const e of part || []) {
+      if (e[3] < from || e[3] > to) continue;
+      entries.push(e);
+      perCycle.set(keys[i].cycle, (perCycle.get(keys[i].cycle) || 0) + e[4]);
+    }
+  });
+  if (!entries.length) return { empty: true, days, from, to };
+
+  // One row per billing cycle that has data in the window. A cycle runs
+  // from its start date to the same day next month. `inWindow` is false
+  // when part of the cycle falls outside the chosen period.
+  const cycleRows = [...perCycle.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([start, credits]) => {
+      const end = new Date(`${start}T00:00:00Z`);
+      end.setUTCMonth(end.getUTCMonth() + 1);
+      const endDay = end.toISOString().slice(0, 10);
+      return {
+        start,
+        end: endDay,
+        credits,
+        current: start <= to && endDay > to,
+        inWindow: start >= from && endDay <= to,
+      };
+    });
+
+  const seen = (await kvs.get("agents:seen")) || {};
+  const dir = await loadDirectory();
+  const uploadedNames = await kvs.get("agents:names");
+  const agentNames = {
+    ...(uploadedNames?.names || {}),
+    ...agentNamesFromDirectory(dir),
+  };
+  const byId = new Map(dir.map((u) => [u.id, u]));
+  const personName = (id) =>
+    byId.get(id)?.name || `Unknown user (${id.slice(0, 12)}…)`;
+
+  const { agentRows, userAgents, featureRows } = aggregateEntries(entries, {
+    agentNames,
+    seen,
+    personName,
+  });
+
+  // Daily totals for the chart, and per-person totals with a weekly trend.
+  const weeks = Math.ceil(days / 7);
+  const fromMs = Date.parse(`${from}T00:00:00Z`);
+  const weekOf = (day) =>
+    Math.floor((Date.parse(`${day}T00:00:00Z`) - fromMs) / (7 * DAY_MS));
+  const daily = new Map();
+  const people = new Map();
+  let firstDay = to;
+  let lastDay = from;
+  let total = 0;
+  let runs = 0;
+  for (const [person, agent, , day, credits, r] of entries) {
+    daily.set(day, (daily.get(day) || 0) + credits);
+    const p = people.get(person) || {
+      credits: 0,
+      runs: 0,
+      agents: new Set(),
+      weekly: Array(weeks).fill(0),
+    };
+    p.credits += credits;
+    p.runs += r;
+    p.agents.add(agent);
+    p.weekly[Math.min(weeks - 1, weekOf(day))] += credits;
+    people.set(person, p);
+    total += credits;
+    runs += r;
+    if (day < firstDay) firstDay = day;
+    if (day > lastDay) lastDay = day;
+  }
+
+  const dailyRows = [];
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const d = dayKey(-i);
+    // Inside the covered span a missing day means zero usage;
+    // outside it, the exports simply don't reach that day (null).
+    const covered = d >= firstDay && d <= lastDay;
+    dailyRows.push({ day: d, credits: covered ? daily.get(d) || 0 : null });
+  }
+
+  const rows = [...people.entries()]
+    .map(([id, p]) => {
+      const u = byId.get(id);
+      return {
+        id,
+        name: u?.name || `Unknown user (${id.slice(0, 12)}…)`,
+        email: u?.email || "",
+        status: u?.status || "unknown",
+        usage: p.credits,
+        runs: p.runs,
+        agents: p.agents.size,
+        trend: p.weekly,
+      };
+    })
+    .sort((a, b) => b.usage - a.usage);
+
+  return {
+    days,
+    from,
+    to,
+    coverage: {
+      from: firstDay,
+      to: lastDay,
+      days:
+        Math.round((Date.parse(lastDay) - Date.parse(firstDay)) / DAY_MS) + 1,
+    },
+    total,
+    runs,
+    cycles: cycleRows,
+    daily: dailyRows,
+    rows,
+    agents: agentRows,
+    userAgents,
+    features: featureRows,
+    uploadedAt: meta.lastUpload?.at,
+    latestDate: meta.lastUpload?.latestDate,
+  };
+});
+
+// =====================================================================
+// Usage alerts (email through Jira's own notification email)
+// ---------------------------------------------------------------------
+// Forge apps can't send email directly. Jira's "Send notification for
+// issue" API (POST /rest/api/3/issue/{key}/notify) emails a message
+// ABOUT an issue to chosen recipients. An admin picks one issue
+// (for example "OPS-12 Rovo usage alerts") and the app sends alerts
+// about it to:
+//   - the admin group (rovo-usage-admins), and/or
+//   - the viewer group (rovo-usage-viewers), and/or
+//   - anyone watching that issue (so people can opt in by watching).
+// Needs the "send:notification:jira" scope in manifest.yml.
+//
+// Storage:
+//   "alerts:config" -> settings chosen in the Admin tab
+//   "alerts:state"  -> which alerts were already sent this cycle + a log
+// Each alert is sent at most once per billing cycle.
+// =====================================================================
+const ALERT_THRESHOLDS = Object.freeze([50, 80, 90, 100]);
+const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]{0,49}-\d{1,9}$/;
+const ALERT_LOG_SIZE = 20;
+const FORECAST_MIN_DAYS = 3; // don't forecast-alert in the first days of a cycle
+
+const DEFAULT_ALERT_CONFIG = Object.freeze({
+  enabled: false,
+  issueKey: "",
+  thresholds: [80, 100],
+  forecast: true,
+  recipients: { admins: true, viewers: false, watchers: true },
+});
+
+const adminGroup = () => process.env.ADMIN_GROUP || "rovo-usage-admins";
+const viewerGroup = () => process.env.VIEWER_GROUP || "rovo-usage-viewers";
+
+async function loadAlertConfig() {
+  const saved = (await kvs.get("alerts:config")) || {};
+  return {
+    ...DEFAULT_ALERT_CONFIG,
+    ...saved,
+    recipients: {
+      ...DEFAULT_ALERT_CONFIG.recipients,
+      ...(saved.recipients || {}),
+    },
+  };
+}
+
+// Checks and cleans settings sent from the Admin tab. Throws on bad input.
+function cleanAlertConfig(p) {
+  const issueKey = String(p?.issueKey || "")
+    .trim()
+    .toUpperCase();
+  if (issueKey && !ISSUE_KEY_RE.test(issueKey))
+    throw new Error("Enter an issue key such as OPS-12");
+  const thresholds = [...new Set((p?.thresholds || []).map(Number))]
+    .filter((t) => ALERT_THRESHOLDS.includes(t))
+    .sort((a, b) => a - b);
+  const recipients = {
+    admins: !!p?.recipients?.admins,
+    viewers: !!p?.recipients?.viewers,
+    watchers: !!p?.recipients?.watchers,
+  };
+  const enabled = !!p?.enabled;
+  if (enabled && !issueKey)
+    throw new Error("Add a Jira issue key before turning alerts on");
+  if (
+    enabled &&
+    !recipients.admins &&
+    !recipients.viewers &&
+    !recipients.watchers
+  )
+    throw new Error("Choose at least one group of people to email");
+  return { enabled, issueKey, thresholds, forecast: !!p?.forecast, recipients };
+}
+
+// Escapes text placed inside the HTML version of the email.
+function escapeHtml(s) {
+  return String(s).replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+}
+
+// Sends one email through Jira. Returns { ok } or { ok:false, error }.
+async function sendAlertEmail(config, subject, lines) {
+  const groups = [];
+  if (config.recipients.admins) groups.push({ name: adminGroup() });
+  if (config.recipients.viewers) groups.push({ name: viewerGroup() });
+  const body = {
+    subject,
+    textBody: lines.join("\n\n"),
+    htmlBody: lines.map((l) => `<p>${escapeHtml(l)}</p>`).join(""),
+    to: {
+      reporter: false,
+      assignee: false,
+      voters: false,
+      watchers: !!config.recipients.watchers,
+      groups,
+    },
+  };
+  const res = await asApp().requestJira(
+    route`/rest/api/3/issue/${config.issueKey}/notify`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  if (res.ok) return { ok: true };
+  // Turn Jira's status into advice an admin can act on.
+  const hint =
+    res.status === 404
+      ? `Issue ${config.issueKey} wasn't found, or the app can't see its project.`
+      : res.status === 403
+        ? "Jira refused the email. Check that the app can browse the issue's project and that Jira email notifications are on."
+        : res.status === 429
+          ? "Jira is rate-limiting requests. The app will try again next hour."
+          : `Jira returned ${res.status}.`;
+  return { ok: false, error: hint };
+}
+
+// Works out the numbers every alert email needs, from the live meter.
+function alertNumbers({ meter, summary }) {
+  const s = summary?.data ?? summary ?? {};
+  const used = s.usage?.total ?? 0;
+  const allowance = s.allowance?.total ?? 0;
+  const end = new Date(meter.resetDate);
+  const start = new Date(end);
+  start.setUTCMonth(start.getUTCMonth() - 1);
+  const total = Math.max(1, Math.round((end - start) / DAY_MS));
+  const elapsed = Math.min(total, Math.max(0, (Date.now() - start) / DAY_MS));
+  const perDay = elapsed > 0.5 ? used / elapsed : used;
+  const forecast = Math.round(perDay * total);
+  const runOut =
+    perDay > 0 && used < allowance
+      ? new Date(Date.now() + ((allowance - used) / perDay) * DAY_MS)
+      : null;
+  return {
+    used,
+    allowance,
+    pct: allowance > 0 ? (used / allowance) * 100 : 0,
+    forecast,
+    forecastPct: allowance > 0 ? (forecast / allowance) * 100 : 0,
+    perDay,
+    elapsed,
+    resetDate: meter.resetDate,
+    reset: end,
+    runOut,
+  };
+}
+
+const fmt = (n) => Math.round(n).toLocaleString("en-US");
+const fmtDate = (d) =>
+  d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+
+function thresholdEmail(t, n) {
+  const subject =
+    t >= 100
+      ? "Rovo credits: this cycle's allowance is used up"
+      : `Rovo credits: ${t}% of this cycle's allowance used`;
+  const lines = [
+    `${fmt(n.used)} of ${fmt(n.allowance)} Rovo credits are used (${Math.round(n.pct)}%). The allowance resets on ${fmtDate(n.reset)}.`,
+    t >= 100
+      ? "Usage beyond the allowance is billed at $0.01 per credit when pay-as-you-go is on."
+      : `At the current pace of about ${fmt(n.perDay)} credits a day, usage should reach ${fmt(n.forecast)} (${Math.round(n.forecastPct)}%) by the reset.`,
+    "Open the Rovo usage page in Jira (Apps menu) for details by person and agent.",
+  ];
+  return { subject, lines };
+}
+
+function forecastEmail(n) {
+  return {
+    subject: `Rovo credits: allowance likely to run out around ${fmtDate(n.runOut)}`,
+    lines: [
+      `At about ${fmt(n.perDay)} credits a day, the allowance of ${fmt(n.allowance)} runs out around ${fmtDate(n.runOut)}, before the reset on ${fmtDate(n.reset)}.`,
+      `${fmt(n.used)} credits (${Math.round(n.pct)}%) are used so far. Expected by the reset: ${fmt(n.forecast)} (${Math.round(n.forecastPct)}%).`,
+      "Open the Rovo usage page in Jira (Apps menu) to see who and which agents are using the most.",
+    ],
+  };
+}
+
+/*
+ * Runs every hour from the snapshot trigger. Sends any alert whose
+ * condition is now true and that hasn't been sent this cycle. If usage
+ * jumps past several thresholds at once, only the highest is emailed,
+ * and the lower ones are marked as sent so they don't follow later.
+ */
+async function checkAlerts(meterData) {
+  const config = await loadAlertConfig();
+  if (!config.enabled || !config.issueKey) return;
+  const n = alertNumbers(meterData);
+  let state = (await kvs.get("alerts:state")) || { sent: {}, log: [] };
+  if (String(state.resetDate) !== String(n.resetDate)) {
+    state = { resetDate: n.resetDate, sent: {}, log: state.log || [] };
+  }
+
+  const due = config.thresholds.filter((t) => n.pct >= t && !state.sent[t]);
+  const toSend = [];
+  if (due.length) {
+    const top = Math.max(...due);
+    toSend.push({
+      key: String(top),
+      type: "threshold",
+      ...thresholdEmail(top, n),
+    });
+    for (const t of due) state.sent[t] = new Date().toISOString();
+  }
+  if (
+    config.forecast &&
+    !state.sent.forecast &&
+    n.forecastPct >= 100 &&
+    n.pct < 100 &&
+    n.runOut &&
+    n.elapsed >= FORECAST_MIN_DAYS
+  ) {
+    toSend.push({ key: "forecast", type: "forecast", ...forecastEmail(n) });
+  }
+
+  for (const a of toSend) {
+    const r = await sendAlertEmail(config, a.subject, a.lines);
+    if (a.type === "forecast" && r.ok)
+      state.sent.forecast = new Date().toISOString();
+    if (!r.ok && a.type === "threshold") {
+      // Let the threshold alert try again next hour.
+      for (const t of due) delete state.sent[t];
+    }
+    state.log = [
+      {
+        at: new Date().toISOString(),
+        subject: a.subject,
+        ok: r.ok,
+        error: r.error || null,
+      },
+      ...(state.log || []),
+    ].slice(0, ALERT_LOG_SIZE);
+    console.log(`alert ${a.key}: ${r.ok ? "sent" : "failed"}`);
+  }
+  await kvs.set("alerts:state", state);
+}
+
+resolver.define("getAlertSettings", async ({ context }) => {
+  if (!(await canAdmin(context.accountId))) return { denied: true };
+  return {
+    config: await loadAlertConfig(),
+    state: (await kvs.get("alerts:state")) || { sent: {}, log: [] },
+    groups: { admins: adminGroup(), viewers: viewerGroup() },
+    thresholdOptions: ALERT_THRESHOLDS,
+  };
+});
+
+resolver.define("saveAlertSettings", async ({ payload, context }) => {
+  if (!(await canAdmin(context.accountId))) return { denied: true };
+  const config = cleanAlertConfig(payload);
+  await kvs.set("alerts:config", config);
+  console.log(`alert settings saved (enabled: ${config.enabled})`);
+  return { ok: true, config };
+});
+
+resolver.define("sendTestAlert", async ({ payload, context }) => {
+  if (!(await canAdmin(context.accountId))) return { denied: true };
+  // Test with the settings on screen, even if they aren't saved yet.
+  const config = cleanAlertConfig({ ...payload, enabled: false });
+  if (!config.issueKey)
+    return { ok: false, error: "Add a Jira issue key first." };
+  if (
+    !config.recipients.admins &&
+    !config.recipients.viewers &&
+    !config.recipients.watchers
+  )
+    return {
+      ok: false,
+      error: "Choose at least one group of people to email.",
+    };
+  const n = alertNumbers(await fetchMeter());
+  const r = await sendAlertEmail(config, "Rovo credits: test alert", [
+    "This is a test of Rovo usage alerts. If you can read this, alerts will reach you.",
+    `Right now ${fmt(n.used)} of ${fmt(n.allowance)} credits are used (${Math.round(n.pct)}%).`,
+  ]);
+  const state = (await kvs.get("alerts:state")) || { sent: {}, log: [] };
+  state.log = [
+    {
+      at: new Date().toISOString(),
+      subject: "Test alert",
+      ok: r.ok,
+      error: r.error || null,
+    },
+    ...(state.log || []),
+  ].slice(0, ALERT_LOG_SIZE);
+  await kvs.set("alerts:state", state);
+  return r;
 });
 
 export const handler = resolver.getDefinitions();
@@ -529,6 +1161,12 @@ export const snapshot = async () => {
   const data = await fetchMeter();
   await saveSnapshot(data);
   await syncUsage(data.meter);
+  // Alerts must never break the snapshot, so errors are only logged.
+  try {
+    await checkAlerts(data);
+  } catch (e) {
+    console.log(`alert check failed: ${e.message}`);
+  }
 };
 
 // Daily: refresh people from the org directory.

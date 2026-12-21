@@ -8,6 +8,7 @@ import React, {
 import { invoke, view } from "@forge/bridge";
 import Papa from "papaparse";
 import "./App.css";
+import enreapLogo from "./enreap-logo.png";
 
 /* =====================================================================
    Rovo usage dashboard — Forge Custom UI front end
@@ -80,7 +81,7 @@ function niceMax(v) {
   if (v <= 0) return 1;
   const p = 10 ** Math.floor(Math.log10(v));
   const n = v / p;
-  const m = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+  const m = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((step) => n <= step);
   return m * p;
 }
 
@@ -148,11 +149,12 @@ function plural(n, one, many) {
 
 function exportLabel(ad) {
   if (!ad || ad.empty) return "";
-  return `From the CSV export for the cycle starting ${ad.cycle}${
+  const latest = /^\d{4}-\d{2}-\d{2}/.test(ad.latestDate || "")
+    ? shortDate(ad.latestDate.slice(0, 10))
+    : "—";
+  return `From the usage export for the cycle starting ${shortDate(ad.cycle)}${
     ad.isCurrent ? "" : " (not the current cycle)"
-  }. Latest event ${ad.latestDate || "—"}, uploaded ${dateTimeOf(
-    ad.uploadedAt,
-  )}.`;
+  }. Latest event ${latest}, uploaded ${dateTimeOf(ad.uploadedAt)}.`;
 }
 
 // Stable, well-spread hue for avatar colours.
@@ -210,6 +212,99 @@ function buildPoints(history, resetDate) {
     return { day: d, cumulative: rec.used, daily };
   });
   return { cyc, days, points };
+}
+
+/*
+ * Last cycle, from the same daily history. Last cycle's reset date is
+ * this cycle's start date, so its snapshots carry that resetDate.
+ * Returns buildPoints() output for last cycle, or null if there's none.
+ */
+function previousCycle(history, cyc) {
+  const startIso = cyc.start.toISOString().slice(0, 10);
+  const rec = history.find(
+    (h) => String(h.resetDate || "").slice(0, 10) === startIso,
+  );
+  if (!rec) return null;
+  const prev = buildPoints(history, rec.resetDate);
+  return prev.points.some((p) => p.cumulative != null) ? prev : null;
+}
+
+/*
+ * Last cycle's running total at the same point in its cycle
+ * (`elapsed` days in), blending between two end-of-day snapshots.
+ */
+function prevValueAt(prev, elapsed) {
+  const i = Math.floor(elapsed);
+  const frac = elapsed - i;
+  const end = prev.points[i]?.cumulative;
+  const begin = i > 0 ? prev.points[i - 1]?.cumulative : 0;
+  if (end != null && begin != null) return begin + (end - begin) * frac;
+  if (end != null) return end;
+  if (begin != null) return begin;
+  return null;
+}
+
+/*
+ * Average credits per weekday, from consecutive full days in the history
+ * (today is skipped because it isn't finished). Index 0 = Monday.
+ */
+function weekdayPattern(history) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const sorted = [...history].sort((a, b) => (a.day < b.day ? -1 : 1));
+  const sums = Array(7).fill(0);
+  const counts = Array(7).fill(0);
+  for (let i = 1; i < sorted.length; i += 1) {
+    const a = sorted[i - 1];
+    const b = sorted[i];
+    if (b.day === todayIso) continue;
+    if (Date.parse(b.day) - Date.parse(a.day) !== DAY) continue;
+    if (String(a.resetDate) !== String(b.resetDate) || b.used < a.used)
+      continue;
+    const wd = (new Date(`${b.day}T00:00:00Z`).getUTCDay() + 6) % 7;
+    sums[wd] += b.used - a.used;
+    counts[wd] += 1;
+  }
+  const avg = sums.map((v, i) => (counts[i] ? v / counts[i] : null));
+  return { avg, counts, daysCounted: counts.reduce((x, y) => x + y, 0) };
+}
+
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const WEEKDAYS_LONG = [
+  "Mondays",
+  "Tuesdays",
+  "Wednesdays",
+  "Thursdays",
+  "Fridays",
+  "Saturdays",
+  "Sundays",
+];
+
+/*
+ * Copies text to the clipboard. Forge pages run in an iframe where the
+ * modern clipboard API can be blocked, so the older textarea method is
+ * tried first. Returns true when the copy worked.
+ */
+async function copyText(text) {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (ok) return true;
+  } catch (e) {
+    /* fall through to the clipboard API */
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 /* =====================================================================
@@ -437,6 +532,47 @@ function Icon({ name, size = 16 }) {
         <svg {...p}>
           <rect x="4" y="7" width="16" height="12" rx="3" />
           <path d="M12 3v4M9 12h.01M15 12h.01M9 16h6" />
+        </svg>
+      );
+    case "copy":
+      return (
+        <svg {...p}>
+          <rect x="9" y="9" width="12" height="12" rx="2" />
+          <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+        </svg>
+      );
+    case "bell":
+      return (
+        <svg {...p}>
+          <path d="M6 9a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4S6 14 6 9" />
+          <path d="M10 19a2 2 0 0 0 4 0" />
+        </svg>
+      );
+    case "sliders":
+      return (
+        <svg {...p}>
+          <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
+          <circle cx="16" cy="7" r="2" />
+          <circle cx="10" cy="17" r="2" />
+        </svg>
+      );
+    case "layers":
+      return (
+        <svg {...p}>
+          <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+          <path d="m3 13 9 5 9-5" />
+        </svg>
+      );
+    case "close":
+      return (
+        <svg {...p}>
+          <path d="M6 6l12 12M18 6 6 18" />
+        </svg>
+      );
+    case "tick":
+      return (
+        <svg {...p}>
+          <path d="m5 12.5 4.5 4.5L19 7" />
         </svg>
       );
     case "bars":
@@ -815,6 +951,7 @@ function UsageCard({
   forecastPct,
   overCredits,
   payg,
+  compare,
 }) {
   const animatedUsed = useCountUp(used);
   const remaining = Math.max(0, allowance - used);
@@ -831,6 +968,7 @@ function UsageCard({
             </span>
             <span className="big__of">of {num.format(allowance)}</span>
           </div>
+          {compare && <CompareTag compare={compare} />}
         </div>
         <div className="usage__pct">
           <span
@@ -1050,6 +1188,7 @@ function UsageChart({
   forecast,
   perDay,
   budgetPerDay,
+  prevPoints,
 }) {
   const [mode, setMode] = useState("daily");
   const [hover, setHover] = useState(null);
@@ -1084,6 +1223,7 @@ function UsageChart({
       allowance || 0,
       forecast || 0,
       ...points.map((p) => p.cumulative || 0),
+      ...(prevPoints || []).map((p) => p.cumulative || 0),
     ),
   );
   const yMax = mode === "daily" ? yMaxDaily : yMaxTotal;
@@ -1111,6 +1251,21 @@ function UsageChart({
   });
   if (open) area += `L${lastX},${T + ih} L${segStartX},${T + ih} Z`;
 
+  // Last cycle's running total, drawn day-for-day under this cycle.
+  let prevPath = "";
+  if (prevPoints) {
+    let on = false;
+    days.forEach((d, i) => {
+      const v = prevPoints[i]?.cumulative;
+      if (v == null) {
+        on = false;
+        return;
+      }
+      prevPath += `${on ? "L" : "M"}${xMid(i)},${y(v)} `;
+      on = true;
+    });
+  }
+
   const hp = hover != null ? points[hover] : null;
   const tipLeft = hover != null ? (xMid(hover) / W) * 100 : 0;
   const ticks = [0, 0.25, 0.5, 0.75, 1];
@@ -1120,7 +1275,7 @@ function UsageChart({
       ? `Each bar is one day. Bars in orange went above ${num.format(
           Math.round(budgetPerDay),
         )} credits, the daily amount that makes the allowance last the whole cycle.`
-      : "The line is the total used so far. The dashed line shows where today's pace leads; the grey line is an even pace that uses exactly the allowance.";
+      : "The green line is the total used so far and the dashed line shows where today's pace leads. The pale line is an even pace that uses exactly the allowance; the grey line is last cycle.";
 
   return (
     <Card
@@ -1268,6 +1423,7 @@ function UsageChart({
               >
                 Allowance {compact.format(allowance)}
               </text>
+              {prevPath && <path className="c-prev" d={prevPath} />}
               {area && (
                 <path className="c-area" d={area} fill="url(#areaFill)" />
               )}
@@ -1380,6 +1536,12 @@ function UsageChart({
                   Total so far
                   <b>{num.format(hp.cumulative)}</b>
                 </span>
+                {prevPoints && prevPoints[hover]?.cumulative != null && (
+                  <span>
+                    Last cycle, same day
+                    <b>{num.format(prevPoints[hover].cumulative)}</b>
+                  </span>
+                )}
                 {allowance > 0 && (
                   <span className="tip__muted">
                     {Math.round((hp.cumulative / allowance) * 100)}% of the
@@ -1416,6 +1578,11 @@ function UsageChart({
             <span>
               <i className="sw sw--even" /> Even pace
             </span>
+            {prevPath && (
+              <span>
+                <i className="sw sw--prev" /> Last cycle
+              </span>
+            )}
             <span>
               <i className="sw sw--cap" /> Allowance
             </span>
@@ -1433,7 +1600,7 @@ function UsageChart({
    4b. People
    ===================================================================== */
 
-function PersonAgents({ list, agentData, liveUsage }) {
+function PersonAgents({ list, agentData }) {
   if (!agentData || agentData.empty) {
     return (
       <p className="subtle drill__empty">
@@ -1448,7 +1615,6 @@ function PersonAgents({ list, agentData, liveUsage }) {
         This person has no usage in the uploaded export.
       </p>
     );
-  const exportTotal = list.reduce((t, a) => t + a.credits, 0);
   const max = Math.max(...list.map((a) => a.credits), 1);
   return (
     <div className="drill__box">
@@ -1470,11 +1636,6 @@ function PersonAgents({ list, agentData, liveUsage }) {
           </li>
         ))}
       </ul>
-      <p className="subtle small">
-        {num.format(exportTotal)} credits in the export vs{" "}
-        {num.format(liveUsage)} live this cycle. The live figure is newer, so a
-        gap is normal.
-      </p>
     </div>
   );
 }
@@ -1592,6 +1753,7 @@ function PeopleTab({ actors, agentData, onRetry }) {
                 onSort={onSort}
                 numeric
               />
+              <th className="trend-th">Last 14 days</th>
               <SortTh
                 label="Personal limit"
                 k="limitSort"
@@ -1646,6 +1808,9 @@ function PeopleTab({ actors, agentData, onRetry }) {
                         </span>
                       </span>
                     </td>
+                    <td className="trend-cell">
+                      <Sparkline values={r.trend} />
+                    </td>
                     <td className="num subtle-cell">
                       {r.limit != null ? num.format(r.limit) : "No limit"}
                     </td>
@@ -1659,11 +1824,10 @@ function PeopleTab({ actors, agentData, onRetry }) {
                   </tr>
                   {isOpen && (
                     <tr className="drill">
-                      <td colSpan="5">
+                      <td colSpan="6">
                         <PersonAgents
                           list={agentData?.userAgents?.[r.id]}
                           agentData={agentData}
-                          liveUsage={r.usage}
                         />
                       </td>
                     </tr>
@@ -1673,7 +1837,7 @@ function PeopleTab({ actors, agentData, onRetry }) {
             })}
             {rows.length === 0 && (
               <tr>
-                <td colSpan="5" className="empty">
+                <td colSpan="6" className="empty">
                   No one matches “{q}”. Try part of a name or an email.
                 </td>
               </tr>
@@ -1699,6 +1863,7 @@ function PeopleTab({ actors, agentData, onRetry }) {
                 </td>
                 <td className="num">{num.format(d.other)}</td>
                 <td className="num">{((d.other / total) * 100).toFixed(1)}%</td>
+                <td />
                 <td className="num subtle-cell">—</td>
                 <td />
               </tr>
@@ -1723,7 +1888,7 @@ function PeopleTab({ actors, agentData, onRetry }) {
    4c. Agents
    ===================================================================== */
 
-function AgentsTab({ agentData, onOpenAdmin, isAdmin }) {
+function AgentsTab({ agentData, onOpenAdmin, isAdmin, sourceLabel }) {
   const [open, setOpen] = useState(null);
   const agents = useMemo(
     () =>
@@ -1773,7 +1938,7 @@ function AgentsTab({ agentData, onOpenAdmin, isAdmin }) {
   return (
     <Card
       title="Agents"
-      description={`Which Rovo agents used credits, and who ran them. ${exportLabel(agentData)}`}
+      description={`Which Rovo agents used credits, and who ran them. ${sourceLabel || exportLabel(agentData)}`}
     >
       {agents.some((a) => !a.named) && (
         <SectionMessage appearance="information">
@@ -2344,6 +2509,1542 @@ function AgentNamesUpload({ namesAt, namesCount, onDone }) {
 }
 
 /* =====================================================================
+   Comparison with last cycle (tag under the big number)
+   ===================================================================== */
+
+function CompareTag({ compare }) {
+  const { diffPct, prevValue, prevFinal, day } = compare;
+  const same = Math.abs(diffPct) < 3;
+  const more = diffPct > 0;
+  const text = same
+    ? "About the same as this point last cycle"
+    : `${Math.abs(Math.round(diffPct))}% ${more ? "more" : "less"} than this point last cycle`;
+  return (
+    <div className="compare">
+      <Lozenge appearance={same ? "default" : more ? "moved" : "success"}>
+        {same ? "≈" : more ? "▲" : "▼"} {text}
+      </Lozenge>
+      <InfoTip label="About the comparison with last cycle">
+        By day {day} of last cycle, {num.format(Math.round(prevValue))} credits
+        were used.
+        {prevFinal != null
+          ? ` Last cycle ended at ${num.format(prevFinal)}.`
+          : ""}
+      </InfoTip>
+    </div>
+  );
+}
+
+/* =====================================================================
+   "What if" planner
+   ===================================================================== */
+
+const WHATIF_PRESETS = [-25, -10, 0, 10, 25];
+
+function WhatIfPlanner({ used, allowance, cyc, perDay, payg }) {
+  const [change, setChange] = useState(0);
+  const remainingDays = Math.max(0, cyc.total - cyc.elapsed);
+  const newPerDay = Math.max(0, perDay * (1 + change / 100));
+  const projected = Math.round(used + newPerDay * remainingDays);
+  const projPct = allowance ? (projected / allowance) * 100 : 0;
+  const over = Math.max(0, projected - allowance);
+  const spare = Math.max(0, allowance - projected);
+  const runOut =
+    newPerDay > 0 && used < allowance && projected > allowance
+      ? new Date(Date.now() + ((allowance - used) / newPerDay) * DAY)
+      : null;
+  const fitPerDay =
+    remainingDays > 0 ? Math.max(0, (allowance - used) / remainingDays) : 0;
+  const fitChange = perDay > 0 ? Math.round((fitPerDay / perDay - 1) * 100) : 0;
+  const todayProjected = Math.round(used + perDay * remainingDays);
+  const scaleMax = Math.max(allowance, projected, todayProjected) || 1;
+  const fits = projected <= allowance;
+  const sign = change > 0 ? "+" : change < 0 ? "−" : "";
+
+  return (
+    <Card
+      className="whatif"
+      title="Plan ahead"
+      description="Try a different daily pace for the rest of the cycle and see where usage lands."
+    >
+      <div className="whatif__control">
+        <label htmlFor="whatif-range" className="whatif__label">
+          Change in daily usage
+          <span className="whatif__value">
+            {change === 0 ? "Today's pace" : `${sign}${Math.abs(change)}%`}
+          </span>
+        </label>
+        <input
+          id="whatif-range"
+          type="range"
+          min={-90}
+          max={100}
+          step={1}
+          value={change}
+          onChange={(e) => setChange(Number(e.target.value))}
+          style={{ "--fill": `${((change + 90) / 190) * 100}%` }}
+          aria-valuetext={
+            change === 0 ? "Today's pace" : `${sign}${Math.abs(change)} percent`
+          }
+        />
+        <div className="chips" role="group" aria-label="Quick choices">
+          {WHATIF_PRESETS.map((v) => (
+            <button
+              key={v}
+              type="button"
+              className={`chip ${change === v ? "is-on" : ""}`}
+              aria-pressed={change === v}
+              onClick={() => setChange(v)}
+            >
+              {v === 0 ? "Today's pace" : `${v > 0 ? "+" : "−"}${Math.abs(v)}%`}
+            </button>
+          ))}
+          {fitChange < 0 && fitChange >= -90 && (
+            <button
+              type="button"
+              className={`chip chip--fit ${change === fitChange ? "is-on" : ""}`}
+              aria-pressed={change === fitChange}
+              onClick={() => setChange(fitChange)}
+            >
+              Just fit the allowance ({fitChange}%)
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="whatif__bars" aria-hidden="true">
+        {[
+          ["Today's pace", todayProjected, "is-base"],
+          ["With this change", projected, "is-new"],
+        ].map(([label, v, cls]) => (
+          <div className="wbar" key={label}>
+            <span className="wbar__label">{label}</span>
+            <span className="wbar__track">
+              <span
+                className={`wbar__fill ${cls} ${v > allowance ? "is-over" : ""}`}
+                style={{ width: `${(v / scaleMax) * 100}%` }}
+              />
+              <span
+                className="wbar__cap"
+                style={{ left: `${(allowance / scaleMax) * 100}%` }}
+              />
+            </span>
+            <span className="wbar__val">{compact.format(v)}</span>
+          </div>
+        ))}
+        <span className="wbar__caption">
+          The line marks the allowance of {num.format(allowance)}.
+        </span>
+      </div>
+
+      <div className={`whatif__result ${fits ? "is-fit" : "is-over"}`}>
+        <div>
+          <span className="whatif__result-label">Expected by reset</span>
+          <span className="whatif__result-big">{num.format(projected)}</span>
+          <span className="whatif__result-sub">
+            {Math.round(projPct)}% of the allowance at{" "}
+            {num.format(Math.round(newPerDay))} a day
+          </span>
+        </div>
+        <p>
+          {fits
+            ? `Fits, with about ${num.format(spare)} credits to spare at the reset on ${monthDay(cyc.end)}.`
+            : `Runs out around ${runOut ? monthDay(runOut) : "now"} and goes ${num.format(over)} over, about ${usd.format(over * PRICE_PER_CREDIT)}${payg.enabled ? "" : " if pay-as-you-go were on"}.`}
+        </p>
+      </div>
+      <p className="subtle small">
+        To use exactly the allowance, keep the rest of the cycle at or below{" "}
+        {num.format(Math.round(fitPerDay))} credits a day.
+      </p>
+    </Card>
+  );
+}
+
+/* =====================================================================
+   Weekly pattern
+   ===================================================================== */
+
+function WeeklyPattern({ pattern }) {
+  const { avg, daysCounted } = pattern;
+  const known = avg.filter((v) => v != null);
+  const max = Math.max(1, ...known);
+  if (daysCounted < 7) {
+    return (
+      <Card
+        className="weekly"
+        title="Weekly pattern"
+        description="Average credits for each day of the week."
+      >
+        <div className="weekly__empty">
+          <Icon name="calendar" size={22} />
+          <p className="subtle">
+            Needs at least a week of daily history ({daysCounted} of 7 days so
+            far). It fills in automatically.
+          </p>
+        </div>
+      </Card>
+    );
+  }
+  const busiest = avg.indexOf(Math.max(...known));
+  const weekday = avg.slice(0, 5).filter((v) => v != null);
+  const weekend = avg.slice(5).filter((v) => v != null);
+  const wdAvg = weekday.length
+    ? weekday.reduce((a, b) => a + b, 0) / weekday.length
+    : null;
+  const weAvg = weekend.length
+    ? weekend.reduce((a, b) => a + b, 0) / weekend.length
+    : null;
+  const weekendLine =
+    wdAvg && weAvg != null
+      ? ` Weekends average ${Math.round(Math.abs(1 - weAvg / wdAvg) * 100)}% ${
+          weAvg < wdAvg ? "less" : "more"
+        } than weekdays.`
+      : "";
+
+  return (
+    <Card
+      className="weekly"
+      title="Weekly pattern"
+      description="Average credits for each day of the week."
+    >
+      <div className="weekly__grid" role="list">
+        {avg.map((v, i) => {
+          const level = v == null ? 0 : v / max;
+          return (
+            <div
+              key={WEEKDAYS[i]}
+              role="listitem"
+              className={`wday ${i === busiest ? "is-top" : ""}`}
+              aria-label={`${WEEKDAYS_LONG[i]}: ${v == null ? "no data" : `${num.format(Math.round(v))} credits on average`}`}
+            >
+              <span className="wday__col">
+                <span
+                  className={`wday__fill ${level > 0.55 ? "is-strong" : ""}`}
+                  style={{
+                    height: `${Math.max(6, level * 100)}%`,
+                    "--i": level,
+                  }}
+                />
+              </span>
+              <span className="wday__name">{WEEKDAYS[i]}</span>
+              <span className="wday__val">
+                {v == null ? "—" : compact.format(v)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <p className="weekly__note">
+        <b>{WEEKDAYS_LONG[busiest]}</b> are the busiest, at about{" "}
+        {num.format(Math.round(avg[busiest]))} credits.{weekendLine}
+      </p>
+      <p className="subtle small">
+        Based on {plural(daysCounted, "full day", "full days")} of history.
+      </p>
+    </Card>
+  );
+}
+
+/* =====================================================================
+   People close to their personal limit
+   ===================================================================== */
+
+function NearLimit({ rows }) {
+  const withLimit = rows.filter((r) => r.limit != null && r.limit > 0);
+  const near = withLimit
+    .map((r) => ({ ...r, ratio: r.usage / r.limit }))
+    .filter((r) => r.ratio >= 0.8)
+    .sort((a, b) => b.ratio - a.ratio);
+  const shown = near.slice(0, 8);
+
+  return (
+    <Card
+      className="nearlimit"
+      title="Close to their limit"
+      description="People at 80% or more of their personal credit limit. Rovo stops for them at 100% until the limit is raised or the cycle resets."
+    >
+      {!withLimit.length ? (
+        <SectionMessage appearance="information">
+          No one has a personal credit limit, so no one can be blocked by one.
+        </SectionMessage>
+      ) : !near.length ? (
+        <SectionMessage
+          appearance="success"
+          title="Everyone is well within their limit"
+        >
+          All {plural(withLimit.length, "person", "people")} with a limit are
+          below 80% of it.
+        </SectionMessage>
+      ) : (
+        <ul className="nl">
+          {shown.map((r) => {
+            const pct = Math.round(r.ratio * 100);
+            const reached = r.state === "LIMIT_REACHED" || pct >= 100;
+            return (
+              <li key={r.id} className={reached ? "is-reached" : ""}>
+                <span className="nl__who">
+                  <Avatar name={r.name} id={r.id} />
+                  <span className="who__text">
+                    <span className="who__name">{r.name}</span>
+                    <span className="who__sub">
+                      {num.format(r.usage)} of {num.format(r.limit)} credits
+                    </span>
+                  </span>
+                </span>
+                <span className="nl__bar" aria-hidden="true">
+                  <span style={{ width: `${Math.min(100, pct)}%` }} />
+                </span>
+                {reached ? (
+                  <Lozenge appearance="removed">Limit reached</Lozenge>
+                ) : (
+                  <Lozenge appearance="moved">{pct}%</Lozenge>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {near.length > shown.length && (
+        <p className="subtle small">
+          And {plural(near.length - shown.length, "more person", "more people")}
+          . Sort the table below by personal limit to see everyone.
+        </p>
+      )}
+    </Card>
+  );
+}
+
+/* =====================================================================
+   Trend line per person (People table)
+   ===================================================================== */
+
+function Sparkline({ values, unit = "days" }) {
+  if (!values || !values.some((v) => v != null && v > 0)) {
+    return <span className="spark-empty">Not enough data yet</span>;
+  }
+  const W = 104;
+  const H = 28;
+  const P = 3;
+  const max = Math.max(1, ...values.map((v) => v || 0));
+  const step = (W - 2 * P) / Math.max(1, values.length - 1);
+  const pts = values.map((v, i) =>
+    v == null ? null : [P + i * step, H - P - (v / max) * (H - 2 * P)],
+  );
+  let line = "";
+  let area = "";
+  let on = false;
+  let segStart = null;
+  let lastX = null;
+  pts.forEach((pt) => {
+    if (!pt) {
+      if (on) area += `L${lastX},${H - P} L${segStart},${H - P} Z `;
+      on = false;
+      return;
+    }
+    line += `${on ? "L" : "M"}${pt[0]},${pt[1]} `;
+    area += `${on ? "L" : "M"}${pt[0]},${pt[1]} `;
+    if (!on) segStart = pt[0];
+    lastX = pt[0];
+    on = true;
+  });
+  if (on) area += `L${lastX},${H - P} L${segStart},${H - P} Z`;
+  const last = [...pts].reverse().find(Boolean);
+  const total = values.reduce((t, v) => t + (v || 0), 0);
+  const label = `${num.format(total)} credits in the last ${values.length} ${unit}`;
+  return (
+    <span className="spark" title={label}>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        width={W}
+        height={H}
+        role="img"
+        aria-label={label}
+      >
+        <path className="spark__area" d={area} />
+        <path className="spark__line" d={line} />
+        {last && (
+          <circle className="spark__dot" cx={last[0]} cy={last[1]} r="2.5" />
+        )}
+      </svg>
+    </span>
+  );
+}
+
+/* =====================================================================
+   Credits by feature
+   ===================================================================== */
+
+function FeaturesTab({ agentData, isAdmin, onOpenAdmin, sourceLabel }) {
+  if (!agentData || agentData.denied) return null;
+  const features = agentData.features || [];
+  if (agentData.empty || !features.length) {
+    return (
+      <Card title="Credits by feature">
+        <div className="empty-state">
+          <span className="empty-state__art" aria-hidden="true">
+            <Icon name="layers" size={28} />
+          </span>
+          <h3>No feature data yet</h3>
+          <p className="subtle">
+            Feature totals come from the usage export. An admin uploads it in
+            the Admin tab
+            {agentData.empty ? "" : ", or uploads it again to add features"}.
+          </p>
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={onOpenAdmin}
+            >
+              Go to Admin
+            </button>
+          )}
+        </div>
+      </Card>
+    );
+  }
+
+  const total = features.reduce((t, f) => t + f.credits, 0) || 1;
+  const top = features.slice(0, 5);
+  const rest = features.slice(5).reduce((t, f) => t + f.credits, 0);
+  const strip =
+    rest > 0
+      ? [...top, { id: "__other", name: "Everything else", credits: rest }]
+      : top;
+  const max = Math.max(...features.map((f) => f.credits), 1);
+
+  return (
+    <Card
+      title="Credits by feature"
+      description={`Which parts of Rovo used credits. ${sourceLabel || exportLabel(agentData)}`}
+    >
+      <div
+        className="fstrip"
+        role="img"
+        aria-label="Share of credits by feature"
+      >
+        {strip.map((f, i) => (
+          <span
+            key={f.id}
+            className={`fseg fseg--${i}`}
+            style={{ width: `${(f.credits / total) * 100}%` }}
+            title={`${f.name}: ${((f.credits / total) * 100).toFixed(1)}%`}
+          />
+        ))}
+      </div>
+      <ul className="flegend">
+        {strip.map((f, i) => (
+          <li key={f.id}>
+            <i className={`fseg fseg--${i}`} />
+            {f.name}
+            <b>{((f.credits / total) * 100).toFixed(0)}%</b>
+          </li>
+        ))}
+      </ul>
+
+      <ul className="flist">
+        {features.map((f) => (
+          <li key={f.id}>
+            <div className="flist__head">
+              <span className="flist__name">{f.name}</span>
+              <span className="flist__val">
+                {num.format(f.credits)}
+                <small>{((f.credits / total) * 100).toFixed(1)}%</small>
+              </span>
+            </div>
+            <span className="flist__bar" aria-hidden="true">
+              <span style={{ width: `${(f.credits / max) * 100}%` }} />
+            </span>
+            <p className="flist__meta">
+              {plural(f.runs, "run", "runs")} by{" "}
+              {plural(f.people, "person", "people")}
+              {f.topAgents?.length
+                ? `. Top sources: ${f.topAgents
+                    .slice(0, 2)
+                    .map((a) =>
+                      /^No agent/.test(a.name) ? "Rovo directly" : a.name,
+                    )
+                    .join(", ")}.`
+                : "."}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+/* =====================================================================
+   Usage alerts (Admin)
+   ===================================================================== */
+
+function Switch({ checked, onChange, label, id }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      id={id}
+      aria-checked={checked}
+      aria-label={label}
+      className={`toggle ${checked ? "is-on" : ""}`}
+      onClick={() => onChange(!checked)}
+    >
+      <span />
+    </button>
+  );
+}
+
+function AlertsCard() {
+  const [st, setSt] = useState({ loading: true });
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const [msg, setMsg] = useState(null);
+
+  const load = useCallback(() => {
+    invoke("getAlertSettings")
+      .then((d) => {
+        if (d?.denied) return setSt({ denied: true });
+        // Form first: React 16 renders after each update inside a promise,
+        // so the form must exist before the settings are marked as loaded.
+        setForm(d.config);
+        setSt({ data: d });
+        return null;
+      })
+      .catch((e) => setSt({ error: e.message }));
+  }, []);
+  useEffect(load, [load]);
+
+  if (st.denied) return null;
+  if (st.loading || (st.data && !form))
+    return (
+      <Card className="alerts" title="Usage alerts">
+        <div className="rows-skeleton">
+          <span />
+          <span />
+        </div>
+      </Card>
+    );
+  if (st.error)
+    return (
+      <Card className="alerts" title="Usage alerts">
+        <SectionMessage appearance="error" title="Couldn't load alert settings">
+          {st.error}. If you've just updated the app, deploy the backend changes
+          and upgrade the installation.
+        </SectionMessage>
+      </Card>
+    );
+
+  const { state, groups, thresholdOptions } = st.data;
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
+  const setRecipient = (k, v) =>
+    setForm((f) => ({ ...f, recipients: { ...f.recipients, [k]: v } }));
+  const toggleThreshold = (t) =>
+    set({
+      thresholds: form.thresholds.includes(t)
+        ? form.thresholds.filter((x) => x !== t)
+        : [...form.thresholds, t].sort((a, b) => a - b),
+    });
+
+  const save = async () => {
+    setBusy("save");
+    setMsg(null);
+    try {
+      const r = await invoke("saveAlertSettings", form);
+      if (r?.denied) throw new Error("You are not in the admin group");
+      setForm(r.config);
+      setMsg({
+        appearance: "success",
+        title: "Alert settings saved",
+        text: r.config.enabled
+          ? "Alerts are on. The app checks usage every hour."
+          : "Alerts are off. Nothing will be sent until you turn them on.",
+      });
+      load();
+    } catch (e) {
+      setMsg({ appearance: "error", title: "Couldn't save", text: e.message });
+    }
+    setBusy(null);
+  };
+
+  const test = async () => {
+    setBusy("test");
+    setMsg(null);
+    try {
+      const r = await invoke("sendTestAlert", form);
+      setMsg(
+        r?.ok
+          ? {
+              appearance: "success",
+              title: "Test email sent",
+              text: `Jira is sending it about ${form.issueKey}. It can take a few minutes to arrive.`,
+            }
+          : {
+              appearance: "error",
+              title: "Test email failed",
+              text: r?.error || "Unknown error",
+            },
+      );
+      load();
+    } catch (e) {
+      setMsg({
+        appearance: "error",
+        title: "Test email failed",
+        text: e.message,
+      });
+    }
+    setBusy(null);
+  };
+
+  const sentNow = Object.keys(state.sent || {});
+  const issueLabel = form.issueKey || "the issue";
+
+  return (
+    <Card
+      className="alerts"
+      title="Usage alerts"
+      description="Email people when usage crosses a level you choose. Jira sends the emails as notifications about one issue, so anyone can opt in by watching that issue."
+      actions={
+        <span className="alerts__state">
+          <Switch
+            id="alerts-enabled"
+            checked={form.enabled}
+            onChange={(v) => set({ enabled: v })}
+            label="Send alert emails"
+          />
+          <label htmlFor="alerts-enabled">
+            {form.enabled ? "Alerts on" : "Alerts off"}
+          </label>
+        </span>
+      }
+    >
+      <div className="alerts__grid">
+        <div className="alerts__form">
+          <div className="field">
+            <label htmlFor="alerts-issue" className="field__label">
+              Jira issue the emails are about
+            </label>
+            <input
+              id="alerts-issue"
+              className="input"
+              placeholder="For example OPS-12"
+              value={form.issueKey}
+              onChange={(e) => set({ issueKey: e.target.value.toUpperCase() })}
+              maxLength={60}
+            />
+            <span className="field__help">
+              Create an issue such as “Rovo usage alerts” in any project the app
+              can see, then enter its key.
+            </span>
+          </div>
+
+          <fieldset className="field">
+            <legend className="field__label">
+              Send an alert when usage reaches
+            </legend>
+            <div className="chips">
+              {thresholdOptions.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className={`chip ${form.thresholds.includes(t) ? "is-on" : ""}`}
+                  aria-pressed={form.thresholds.includes(t)}
+                  onClick={() => toggleThreshold(t)}
+                >
+                  {form.thresholds.includes(t) && (
+                    <Icon name="tick" size={14} />
+                  )}
+                  {t}%
+                </button>
+              ))}
+            </div>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.forecast}
+                onChange={(e) => set({ forecast: e.target.checked })}
+              />
+              <span>
+                Also warn early when the pace means the allowance will run out
+                before the reset
+              </span>
+            </label>
+          </fieldset>
+
+          <fieldset className="field">
+            <legend className="field__label">Who gets the emails</legend>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.recipients.admins}
+                onChange={(e) => setRecipient("admins", e.target.checked)}
+              />
+              <span>
+                Members of <b>{groups.admins}</b>
+              </span>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.recipients.viewers}
+                onChange={(e) => setRecipient("viewers", e.target.checked)}
+              />
+              <span>
+                Members of <b>{groups.viewers}</b>
+              </span>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.recipients.watchers}
+                onChange={(e) => setRecipient("watchers", e.target.checked)}
+              />
+              <span>
+                People watching <b>{issueLabel}</b>
+              </span>
+            </label>
+          </fieldset>
+
+          <div className="alerts__actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={save}
+              disabled={!!busy}
+            >
+              {busy === "save" ? "Saving…" : "Save settings"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={test}
+              disabled={!!busy || !form.issueKey}
+            >
+              <Icon name="bell" size={16} />
+              {busy === "test" ? "Sending…" : "Send test email"}
+            </button>
+          </div>
+          {msg && (
+            <SectionMessage appearance={msg.appearance} title={msg.title}>
+              {msg.text}
+            </SectionMessage>
+          )}
+        </div>
+
+        <div className="alerts__side">
+          <h3>This cycle</h3>
+          {sentNow.length ? (
+            <div className="chips chips--static">
+              {sentNow.map((k) => (
+                <Lozenge key={k} appearance="success">
+                  {k === "forecast" ? "Early warning sent" : `${k}% sent`}
+                </Lozenge>
+              ))}
+            </div>
+          ) : (
+            <p className="subtle">No alerts sent yet this cycle.</p>
+          )}
+          <h3>Recent emails</h3>
+          {state.log?.length ? (
+            <ul className="alog">
+              {state.log.slice(0, 6).map((l) => (
+                <li key={`${l.at}-${l.subject}`}>
+                  <span
+                    className={`alog__dot ${l.ok ? "is-ok" : "is-bad"}`}
+                    aria-hidden="true"
+                  />
+                  <span className="alog__text">
+                    <span className="alog__subject">{l.subject}</span>
+                    <span className="alog__meta">
+                      {dateTimeOf(l.at)}
+                      {l.ok ? "" : `. ${l.error}`}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="subtle">Nothing sent yet. Try “Send test email”.</p>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/* =====================================================================
+   Copy summary (header button + dialog)
+   ===================================================================== */
+
+function SummaryDialog({ text, onClose, onCopied }) {
+  const ref = useRef(null);
+  const [status, setStatus] = useState(null);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const copy = async () => {
+    const ok = await copyText(text);
+    setStatus(ok ? "copied" : "manual");
+    if (ok) onCopied();
+    else ref.current?.select();
+  };
+
+  return (
+    <div
+      className="overlay"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="summary-title"
+      >
+        <header className="dialog__head">
+          <h2 id="summary-title">Share a summary</h2>
+          <button
+            type="button"
+            className="btn btn--subtle btn--icon"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+        <p className="subtle">
+          Paste this into Slack, Teams or an email. The numbers are as of now.
+        </p>
+        <textarea
+          ref={ref}
+          className="dialog__text"
+          readOnly
+          value={text}
+          rows={9}
+        />
+        {status === "manual" && (
+          <SectionMessage appearance="information">
+            Your browser blocked copying from this page. The text is selected:
+            press Ctrl+C (or ⌘C) to copy it.
+          </SectionMessage>
+        )}
+        <footer className="dialog__foot">
+          <button type="button" className="btn" onClick={onClose}>
+            Close
+          </button>
+          <button type="button" className="btn btn--primary" onClick={copy}>
+            <Icon name={status === "copied" ? "tick" : "copy"} size={16} />
+            {status === "copied" ? "Copied" : "Copy summary"}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function Toast({ text }) {
+  if (!text) return null;
+  return (
+    <div className="toast" role="status">
+      <Icon name="tick" size={16} />
+      {text}
+    </div>
+  );
+}
+
+/* =====================================================================
+   Period switch: this cycle (live) or the last 60 / 90 days (exports)
+   ===================================================================== */
+
+const PERIODS = [
+  { id: "cycle", label: "This cycle" },
+  { id: 60, label: "Last 60 days" },
+  { id: 90, label: "Last 90 days" },
+];
+
+function PeriodSwitch({ period, onChange }) {
+  return (
+    <div
+      className="segmented period"
+      role="radiogroup"
+      aria-label="Time period"
+    >
+      {PERIODS.map((p) => (
+        <button
+          key={p.id}
+          type="button"
+          role="radio"
+          aria-checked={period === p.id}
+          className={period === p.id ? "is-selected" : ""}
+          onClick={() => onChange(p.id)}
+        >
+          {p.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Average credits per weekday from a list of { day, credits } (Mon = 0).
+// Days without export data (null) and today (unfinished) are skipped.
+function weekdayFromDaily(daily) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const sums = Array(7).fill(0);
+  const counts = Array(7).fill(0);
+  for (const d of daily) {
+    if (d.credits == null || d.day === todayIso) continue;
+    const wd = (new Date(`${d.day}T00:00:00Z`).getUTCDay() + 6) % 7;
+    sums[wd] += d.credits;
+    counts[wd] += 1;
+  }
+  const avg = sums.map((v, i) => (counts[i] ? v / counts[i] : null));
+  return { avg, counts, daysCounted: counts.reduce((x, y) => x + y, 0) };
+}
+
+// One line under the tabs saying where the 60/90-day numbers come from
+// and whether the uploaded exports cover the whole period.
+function RangeNotice({ range, isAdmin, onOpenAdmin }) {
+  const { days, from, to, coverage } = range;
+  const missingStart = Math.round(
+    (Date.parse(coverage.from) - Date.parse(from)) / DAY,
+  );
+  const missingEnd = Math.round(
+    (Date.parse(to) - Date.parse(coverage.to)) / DAY,
+  );
+  const gaps = missingStart > 0;
+  return (
+    <SectionMessage
+      appearance={gaps ? "warning" : "information"}
+      title={`Last ${days} days: ${shortDate(from)} – ${shortDate(to)}`}
+      actions={
+        gaps && isAdmin ? (
+          <button type="button" className="btn" onClick={onOpenAdmin}>
+            Upload an older export
+          </button>
+        ) : null
+      }
+    >
+      These numbers come from the usage exports uploaded in Admin, because the
+      live Meters API only covers the current cycle. Switch to “This cycle” for
+      live numbers. The exports cover {shortDate(coverage.from)} –{" "}
+      {shortDate(coverage.to)}.
+      {gaps
+        ? ` The first ${plural(missingStart, "day has", "days have")} no data yet.`
+        : ""}
+      {missingEnd > 1
+        ? ` The last ${plural(missingEnd, "day", "days")} appear after a newer export is uploaded.`
+        : ""}
+    </SectionMessage>
+  );
+}
+
+function RangeEmpty({ days, isAdmin, onOpenAdmin }) {
+  return (
+    <Card title={`Last ${days} days`}>
+      <div className="empty-state">
+        <span className="empty-state__art" aria-hidden="true">
+          <Icon name="calendar" size={28} />
+        </span>
+        <h3>No exports cover the last {days} days</h3>
+        <p className="subtle">
+          Longer periods are built from the usage exports uploaded in Admin.
+          Export at least the last {days} days from Atlassian Administration
+          (Usage → Meters → Rovo credits → Export data) and upload it.
+        </p>
+        {isAdmin && (
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={onOpenAdmin}
+          >
+            Go to Admin
+          </button>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/* =====================================================================
+   60 / 90-day chart: credits per day with a 7-day average line
+   ===================================================================== */
+
+function RangeChart({ range }) {
+  const [hover, setHover] = useState(null);
+  const { daily, days } = range;
+
+  // 7-day rolling average over days that have data (needs 3+ days).
+  const avg = daily.map((d, i) => {
+    const win = daily
+      .slice(Math.max(0, i - 6), i + 1)
+      .filter((x) => x.credits != null);
+    return d.credits == null || win.length < 3
+      ? null
+      : win.reduce((t, x) => t + x.credits, 0) / win.length;
+  });
+  const covered = daily.filter((d) => d.credits != null);
+
+  const W = 960;
+  const H = 280;
+  const L = 56;
+  const R = 20;
+  const T = 16;
+  const B = 34;
+  const iw = W - L - R;
+  const ih = H - T - B;
+  const bw = iw / daily.length;
+  const yMax = niceMax(Math.max(1, ...covered.map((d) => d.credits)));
+  const y = (v) => T + ih - (Math.min(v, yMax) / yMax) * ih;
+  const xMid = (i) => L + i * bw + bw / 2;
+
+  let line = "";
+  let on = false;
+  avg.forEach((v, i) => {
+    if (v == null) {
+      on = false;
+      return;
+    }
+    line += `${on ? "L" : "M"}${xMid(i)},${y(v)} `;
+    on = true;
+  });
+
+  // Shade runs of days the exports don't reach.
+  const gaps = [];
+  let gapStart = null;
+  daily.forEach((d, i) => {
+    if (d.credits == null && gapStart == null) gapStart = i;
+    if ((d.credits != null || i === daily.length - 1) && gapStart != null) {
+      const end = d.credits == null ? i + 1 : i;
+      gaps.push([gapStart, end]);
+      gapStart = null;
+    }
+  });
+
+  const hp = hover != null ? daily[hover] : null;
+  const tipLeft = hover != null ? (xMid(hover) / W) * 100 : 0;
+  const labelEvery = days > 60 ? 10 : 7;
+
+  return (
+    <Card
+      title={`Usage over the last ${days} days`}
+      description="Credits per day from the uploaded exports. The line is the 7-day average, which smooths out weekends."
+    >
+      <div className="chart" onMouseLeave={() => setHover(null)}>
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          role="img"
+          aria-label={`Credits per day over the last ${days} days`}
+        >
+          {gaps.map(([a, b]) => (
+            <g key={`g${a}`}>
+              <rect
+                className="c-nodata"
+                x={L + a * bw}
+                y={T}
+                width={(b - a) * bw}
+                height={ih}
+              />
+              {(b - a) * bw > 70 && (
+                <text
+                  className="c-axis"
+                  x={L + ((a + b) / 2) * bw}
+                  y={T + ih / 2}
+                  textAnchor="middle"
+                >
+                  No export data
+                </text>
+              )}
+            </g>
+          ))}
+          {[0, 0.25, 0.5, 0.75, 1].map((t) => (
+            <g key={t}>
+              <line
+                className={t === 0 ? "c-base" : "c-grid"}
+                x1={L}
+                x2={W - R}
+                y1={T + ih - t * ih}
+                y2={T + ih - t * ih}
+              />
+              <text
+                className="c-axis"
+                x={L - 10}
+                y={T + ih - t * ih + 4}
+                textAnchor="end"
+              >
+                {compact.format(yMax * t)}
+              </text>
+            </g>
+          ))}
+          {daily.map((d, i) =>
+            d.credits ? (
+              <rect
+                key={d.day}
+                className={`c-bar ${hover === i ? "is-hover" : ""}`}
+                x={L + i * bw + bw * 0.15}
+                width={bw * 0.7}
+                y={y(d.credits)}
+                height={Math.max(1, T + ih - y(d.credits))}
+                rx={Math.min(2, bw * 0.2)}
+              />
+            ) : null,
+          )}
+          {line && <path className="c-avg" d={line} />}
+          {daily.map((d, i) =>
+            i % labelEvery === 0 ? (
+              <text
+                key={`x${d.day}`}
+                className="c-axis"
+                x={xMid(i)}
+                y={H - 10}
+                textAnchor="middle"
+              >
+                {shortDate(d.day)}
+              </text>
+            ) : null,
+          )}
+          {hover != null && (
+            <line
+              className="c-hover"
+              x1={xMid(hover)}
+              x2={xMid(hover)}
+              y1={T}
+              y2={T + ih}
+            />
+          )}
+          {daily.map((d, i) => (
+            <rect
+              key={`h${d.day}`}
+              x={L + i * bw}
+              y={T}
+              width={bw}
+              height={ih}
+              fill="transparent"
+              onMouseEnter={() => setHover(i)}
+              onClick={() => setHover(i)}
+            />
+          ))}
+        </svg>
+        {hp && (
+          <div
+            className={`tip ${tipLeft > 70 ? "tip--left" : ""}`}
+            style={{ left: `${tipLeft}%` }}
+          >
+            <strong>{dayName(hp.day)}</strong>
+            {hp.credits == null ? (
+              <span className="tip__muted">
+                Not covered by the uploaded exports
+              </span>
+            ) : (
+              <>
+                <span>
+                  Credits
+                  <b>{num.format(hp.credits)}</b>
+                </span>
+                {avg[hover] != null && (
+                  <span>
+                    7-day average
+                    <b>{num.format(Math.round(avg[hover]))}</b>
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="chart-legend">
+        <span>
+          <i className="sw sw--bar" /> Credits per day
+        </span>
+        <span>
+          <i className="sw sw--avg" /> 7-day average
+        </span>
+        <span>
+          <i className="sw sw--nodata" /> No export data
+        </span>
+        <span className="chart-legend__note">Days in UTC.</span>
+      </div>
+    </Card>
+  );
+}
+
+/* =====================================================================
+   60 / 90-day People table (from exports)
+   ===================================================================== */
+
+function RangePeopleTab({ range }) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(null);
+  const [page, setPage] = useState(0);
+  const total = range.total || 1;
+  const enriched = useMemo(
+    () => range.rows.map((r) => ({ ...r, share: (r.usage / total) * 100 })),
+    [range.rows, total],
+  );
+  const [sorted, sort, onSort] = useSort(enriched, "usage");
+  useEffect(() => setPage(0), [q, sort]);
+
+  const term = q.trim().toLowerCase();
+  const rows = sorted.filter(
+    (r) =>
+      !term ||
+      r.name.toLowerCase().includes(term) ||
+      (r.email || "").toLowerCase().includes(term),
+  );
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const pageRows = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const weeks = range.rows[0]?.trend?.length || Math.ceil(range.days / 7);
+
+  return (
+    <Card
+      title="People"
+      description={`${plural(range.rows.length, "person", "people")} used credits in the last ${range.days} days. Select a name to see which agents they used.`}
+      actions={
+        <label className="search">
+          <Icon name="search" size={16} />
+          <input
+            type="search"
+            placeholder="Search by name or email"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            aria-label="Search people by name or email"
+          />
+        </label>
+      }
+    >
+      <div className="tbl-wrap">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <SortTh label="Name" k="name" sort={sort} onSort={onSort} />
+              <SortTh
+                label="Credits"
+                k="usage"
+                sort={sort}
+                onSort={onSort}
+                numeric
+              />
+              <SortTh
+                label="Share of total"
+                k="share"
+                sort={sort}
+                onSort={onSort}
+                numeric
+              />
+              <th className="trend-th">Per week ({weeks} weeks)</th>
+              <SortTh
+                label="Runs"
+                k="runs"
+                sort={sort}
+                onSort={onSort}
+                numeric
+              />
+              <SortTh
+                label="Agents used"
+                k="agents"
+                sort={sort}
+                onSort={onSort}
+                numeric
+              />
+            </tr>
+          </thead>
+          <tbody>
+            {pageRows.map((r) => {
+              const isOpen = open === r.id;
+              const deactivated =
+                r.status === "inactive" || r.status === "closed";
+              return (
+                <React.Fragment key={r.id}>
+                  <tr className={`row ${isOpen ? "is-open" : ""}`}>
+                    <td>
+                      <button
+                        type="button"
+                        className="who"
+                        aria-expanded={isOpen}
+                        onClick={() => setOpen(isOpen ? null : r.id)}
+                      >
+                        <span className="chev">
+                          <Icon name="chevron" size={14} />
+                        </span>
+                        <Avatar name={r.name} id={r.id} />
+                        <span className="who__text">
+                          <span className="who__name">
+                            {r.name}
+                            {deactivated && <Lozenge>Deactivated</Lozenge>}
+                          </span>
+                          {r.email && (
+                            <span className="who__sub">{r.email}</span>
+                          )}
+                        </span>
+                      </button>
+                    </td>
+                    <td className="num strong">{num.format(r.usage)}</td>
+                    <td className="num">
+                      <span className="share-cell">
+                        <ShareBar pct={r.share} />
+                        <span className="share-cell__pct">
+                          {r.share.toFixed(1)}%
+                        </span>
+                      </span>
+                    </td>
+                    <td className="trend-cell">
+                      <Sparkline values={r.trend} unit="weeks" />
+                    </td>
+                    <td className="num">{num.format(r.runs)}</td>
+                    <td className="num">{num.format(r.agents)}</td>
+                  </tr>
+                  {isOpen && (
+                    <tr className="drill">
+                      <td colSpan="6">
+                        <PersonAgents
+                          list={range.userAgents?.[r.id]}
+                          agentData={range}
+                        />
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              );
+            })}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan="6" className="empty">
+                  No one matches “{q}”. Try part of a name or an email.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <Pagination
+        page={page}
+        pages={pages}
+        onChange={setPage}
+        total={rows.length}
+        from={rows.length ? page * PAGE_SIZE + 1 : 0}
+        to={Math.min(rows.length, (page + 1) * PAGE_SIZE)}
+      />
+    </Card>
+  );
+}
+
+/* =====================================================================
+   30/60/90-day usage card: the period's total, each billing cycle
+   against the allowance, and what a 30-day month uses at this rate.
+   ===================================================================== */
+
+function RangeUsageCard({ range, allowance }) {
+  const { days, from, to, total, daily, rows, cycles = [] } = range;
+  const animated = useCountUp(total);
+  const covered = daily.filter((d) => d.credits != null);
+  const perDay = covered.length ? total / covered.length : 0;
+  const monthly = Math.round(perDay * 30);
+  const monthlyPct = allowance ? (monthly / allowance) * 100 : 0;
+  const busiest = covered.reduce(
+    (b, d) => (!b || d.credits > b.credits ? d : b),
+    null,
+  );
+  const scale = Math.max(allowance, ...cycles.map((c) => c.credits)) || 1;
+
+  return (
+    <section className="usage card">
+      <div className="usage__top">
+        <div>
+          <p className="usage__eyebrow">Credits used in the last {days} days</p>
+          <div className="big">
+            <span className="big__num">{num.format(Math.round(animated))}</span>
+            <span className="big__of">
+              {shortDate(from)} – {shortDate(to)}
+            </span>
+          </div>
+        </div>
+        <div className="usage__pct">
+          <span
+            className={`ring ring--${tone(monthlyPct)}`}
+            style={{ "--p": Math.min(monthlyPct, 100) }}
+          >
+            <span className="ring__val">{Math.round(monthlyPct)}%</span>
+          </span>
+          <span className="subtle usage__pct-label">
+            of the allowance per 30 days
+          </span>
+        </div>
+      </div>
+
+      <div className="cycles">
+        <h3 className="cycles__title">
+          By billing cycle
+          <InfoTip label="About the billing cycle bars">
+            Each bar is one billing cycle, measured against the current
+            allowance of {num.format(allowance)} credits. Only the days inside
+            the chosen period are counted.
+          </InfoTip>
+        </h3>
+        <ul className="cycles__list">
+          {cycles.map((c) => {
+            const pct = allowance ? (c.credits / allowance) * 100 : 0;
+            const endShown = new Date(`${c.end}T00:00:00Z`);
+            return (
+              <li key={c.start}>
+                <span className="cycles__label">
+                  {shortDate(c.start)} – {monthDay(endShown)}
+                  {c.current ? (
+                    <Lozenge appearance="inprogress">This cycle</Lozenge>
+                  ) : !c.inWindow ? (
+                    <Lozenge>Partly in period</Lozenge>
+                  ) : null}
+                </span>
+                <span className="cycles__track" aria-hidden="true">
+                  <span
+                    className={`cycles__fill ${pct >= 100 ? "is-over" : pct >= 80 ? "is-high" : ""}`}
+                    style={{ width: `${(c.credits / scale) * 100}%` }}
+                  />
+                  <span
+                    className="cycles__cap"
+                    style={{ left: `${(allowance / scale) * 100}%` }}
+                  />
+                </span>
+                <span className="cycles__val">
+                  {num.format(c.credits)}
+                  <small>{Math.round(pct)}% of allowance</small>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+
+      <div className="figures">
+        <Figure
+          icon="trend"
+          label="Average per day"
+          value={num.format(Math.round(perDay))}
+          hint={`over ${plural(covered.length, "day", "days")} with export data`}
+          tip="Total credits divided by the days the uploaded exports cover."
+        />
+        <Figure
+          icon="calendar"
+          label="A 30-day month at this rate"
+          value={num.format(monthly)}
+          hint={`${Math.round(monthlyPct)}% of the ${compact.format(allowance)} allowance`}
+          toneName={tone(monthlyPct)}
+          tip="The average per day multiplied by 30, compared with the current allowance per cycle."
+        />
+        <Figure
+          icon="bars"
+          label="Busiest day"
+          value={busiest ? num.format(busiest.credits) : "—"}
+          hint={busiest ? dayName(busiest.day) : "No data"}
+        />
+        <Figure
+          icon="person"
+          label="People"
+          value={num.format(rows.length)}
+          hint={`used credits in these ${days} days`}
+        />
+      </div>
+
+      <footer className="usage__foot">
+        <Lozenge>From exports</Lozenge>
+        <span>
+          Built from the usage exports uploaded in Admin. Live numbers for the
+          current cycle are under “This cycle”.
+        </span>
+      </footer>
+    </section>
+  );
+}
+
+function RangeHighlights({ range, onOpen }) {
+  const topPerson = range.rows[0] || null;
+  const topAgent = (range.agents || []).find((a) => a.id) || null;
+  const topFeature = (range.features || [])[0] || null;
+  const week = weekdayFromDaily(range.daily);
+  const known = week.avg.filter((v) => v != null);
+  const busiestDay = known.length ? week.avg.indexOf(Math.max(...known)) : -1;
+  const total = range.total || 1;
+
+  const tiles = [
+    {
+      key: "person",
+      tab: "people",
+      label: "Top person",
+      value: topPerson?.name,
+      hint: topPerson
+        ? `${num.format(topPerson.usage)} credits, ${Math.round((topPerson.usage / total) * 100)}% of the total`
+        : "No usage",
+      icon: topPerson ? (
+        <Avatar name={topPerson.name} id={topPerson.id} size="lg" />
+      ) : null,
+      iconName: "person",
+    },
+    {
+      key: "agent",
+      tab: "agents",
+      label: "Top agent",
+      value: topAgent?.name,
+      hint: topAgent
+        ? `${num.format(topAgent.credits)} credits`
+        : "No agent usage",
+      iconName: "agent",
+    },
+    {
+      key: "feature",
+      tab: "features",
+      label: "Top feature",
+      value: topFeature?.name,
+      hint: topFeature
+        ? `${num.format(topFeature.credits)} credits, ${Math.round((topFeature.credits / total) * 100)}% of the total`
+        : "No feature data",
+      iconName: "layers",
+    },
+    {
+      key: "weekday",
+      tab: "overview",
+      label: "Busiest weekday",
+      value: busiestDay >= 0 ? WEEKDAYS_LONG[busiestDay] : null,
+      hint:
+        busiestDay >= 0
+          ? `about ${num.format(Math.round(week.avg[busiestDay]))} credits on average`
+          : "Needs a week of data",
+      iconName: "calendar",
+    },
+  ];
+
+  return (
+    <div className="highlights">
+      {tiles.map((t) => (
+        <button
+          key={t.key}
+          type="button"
+          className="hl hl--link"
+          onClick={() => onOpen(t.tab)}
+          disabled={!t.value}
+        >
+          {t.icon || (
+            <span className="hl__icon">
+              <Icon name={t.iconName} size={18} />
+            </span>
+          )}
+          <div className="hl__body">
+            <span className="hl__label">{t.label}</span>
+            <span className="hl__value hl__value--name">{t.value || "—"}</span>
+            <span className="hl__hint">{t.hint}</span>
+          </div>
+          {t.value && (
+            <span className="hl__go" aria-hidden="true">
+              <Icon name="chevron" size={16} />
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* =====================================================================
    Tabs — Atlassian style, arrow keys move between tabs
    ===================================================================== */
 
@@ -2430,6 +4131,28 @@ function Glossary() {
           </dd>
         </div>
         <div>
+          <dt>Last 60 / 90 days</dt>
+          <dd>
+            Built from the usage exports uploaded in Admin, because the live
+            Meters API only covers the current cycle. Days the exports don't
+            reach are shown as “No export data”.
+          </dd>
+        </div>
+        <div>
+          <dt>Compared with last cycle</dt>
+          <dd>
+            This cycle's total so far against last cycle's total on the same day
+            of its cycle. It appears once the app has a cycle of history.
+          </dd>
+        </div>
+        <div>
+          <dt>Usage alerts</dt>
+          <dd>
+            Emails Jira sends when usage passes the levels an admin chose in the
+            Admin tab. Watch the alerts issue to receive them.
+          </dd>
+        </div>
+        <div>
           <dt>Pay-as-you-go</dt>
           <dd>
             When on, credits beyond the allowance are billed at $0.01 each.
@@ -2499,7 +4222,20 @@ export default function App() {
   const [state, setState] = useState({ loading: true });
   const [actors, setActors] = useState({ loading: true });
   const [tab, setTab] = useState("overview");
+  const [showSummary, setShowSummary] = useState(false);
+  // "cycle" = live Meters API; 60 / 90 = uploaded exports (loaded on first use).
+  const [period, setPeriod] = useState("cycle");
+  const [ranges, setRanges] = useState({});
+  const [toast, setToast] = useState(null);
   const now = useNow();
+
+  // Short confirmation message at the bottom of the page.
+  const toastTimer = useRef(null);
+  const flash = useCallback((text) => {
+    setToast(text);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
 
   // People list: loaded alongside the page, refreshed with it.
   const loadActors = useCallback(() => {
@@ -2511,8 +4247,36 @@ export default function App() {
       );
   }, []);
 
+  const loadRange = useCallback((days) => {
+    setRanges((r) => ({
+      ...r,
+      [days]: { ...(r[days] || {}), loading: true, error: null },
+    }));
+    invoke("getRangeData", { days })
+      .then((d) =>
+        setRanges((r) => ({
+          ...r,
+          [days]: d?.denied
+            ? { loading: false, error: "You don't have access to this data" }
+            : { loading: false, data: d },
+        })),
+      )
+      .catch((e) =>
+        setRanges((r) => ({
+          ...r,
+          [days]: { ...(r[days] || {}), loading: false, error: e.message },
+        })),
+      );
+  }, []);
+
+  // Fetch a 60/90-day period the first time it's chosen (and after a refresh).
+  useEffect(() => {
+    if (period !== "cycle" && !ranges[period]) loadRange(period);
+  }, [period, ranges, loadRange]);
+
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true, error: null }));
+    setRanges({});
     try {
       const data = await invoke("getRovoMeter");
       if (data?.denied) {
@@ -2539,6 +4303,7 @@ export default function App() {
   }, [loadActors]);
 
   const reloadAgents = useCallback(async () => {
+    setRanges({}); // a new upload changes the 60/90-day numbers too
     try {
       const agentData = await invoke("getAgentData");
       setState((s) => ({ ...s, agentData }));
@@ -2561,6 +4326,14 @@ export default function App() {
   const series = useMemo(
     () => (meter ? buildPoints(state.history || [], meter.resetDate) : null),
     [meter, state.history],
+  );
+  const prevSeries = useMemo(
+    () => (series ? previousCycle(state.history || [], series.cyc) : null),
+    [series, state.history],
+  );
+  const weekly = useMemo(
+    () => weekdayPattern(state.history || []),
+    [state.history],
   );
 
   if (state.denied) {
@@ -2603,33 +4376,99 @@ export default function App() {
   const payg = meter.payAsYouGo || {};
   const isAdmin = !!state.role?.admin;
 
+  // "vs last cycle": last cycle's total at the same point in its cycle.
+  let compare = null;
+  if (prevSeries) {
+    const prevValue = prevValueAt(prevSeries, cyc.elapsed);
+    const finals = prevSeries.points.filter((p) => p.cumulative != null);
+    if (prevValue > 0) {
+      compare = {
+        diffPct: ((used - prevValue) / prevValue) * 100,
+        prevValue,
+        prevFinal: finals.length ? finals[finals.length - 1].cumulative : null,
+        day: Math.max(1, Math.ceil(cyc.elapsed)),
+      };
+    }
+  }
+
   const showAgents = state.agentData && !state.agentData.denied;
-  const peopleCount =
-    actors.data && !actors.data.denied ? actors.data.rows.length : null;
+
+  // 60/90-day view: what the People/Agents/Features tabs and the chart show.
+  const isRange = period !== "cycle";
+  const rangeState = isRange ? ranges[period] || { loading: true } : null;
+  const range =
+    rangeState?.data && !rangeState.data.empty ? rangeState.data : null;
+  const rangeLabel = range
+    ? `From uploaded usage exports, ${shortDate(range.from)} – ${shortDate(range.to)}.`
+    : "";
+  const tabData = isRange ? range : state.agentData;
+
+  const peopleCount = isRange
+    ? (range?.rows.length ?? null)
+    : actors.data && !actors.data.denied
+      ? actors.data.rows.length
+      : null;
   const tabs = [
     { id: "overview", label: "Overview" },
     { id: "people", label: "People", count: peopleCount },
     showAgents && {
       id: "agents",
       label: "Agents",
-      count: state.agentData?.agents
-        ? state.agentData.agents.filter((a) => a.id).length
-        : null,
+      count: tabData?.agents ? tabData.agents.filter((a) => a.id).length : null,
+    },
+    showAgents && {
+      id: "features",
+      label: "Features",
+      count: tabData?.features?.length || null,
     },
     isAdmin && { id: "admin", label: "Admin" },
   ].filter(Boolean);
+
+  // Plain-text summary for Slack, Teams or email ("Copy summary").
+  const actorRows = actors.data && !actors.data.denied ? actors.data.rows : [];
+  const topPerson = actorRows.length
+    ? actorRows.reduce((a, b) => (b.usage > a.usage ? b : a))
+    : null;
+  const namedAgents = (state.agentData?.agents || []).filter((a) => a.id);
+  const topAgent = namedAgents.length ? namedAgents[0] : null;
+  const runOut =
+    perDay > 0 && used < allowance && forecast > allowance
+      ? new Date(Date.now() + ((allowance - used) / perDay) * DAY)
+      : null;
+  const summaryText = [
+    `Rovo credit usage, ${longDate(cyc.start)} to ${longDate(cyc.end)}`,
+    `• Used: ${num.format(used)} of ${num.format(allowance)} credits (${Math.round(pct)}%), day ${Math.max(1, Math.ceil(cyc.elapsed))} of ${cyc.total}`,
+    `• Expected by reset: ${num.format(forecast)} (${Math.round(forecastPct)}%) at about ${num.format(Math.round(perDay))} a day`,
+    pct >= 100
+      ? "• The allowance is used up for this cycle"
+      : runOut
+        ? `• At this pace the allowance runs out around ${monthDay(runOut)}`
+        : "• On track to stay within the allowance",
+    overCredits > 0
+      ? `• Estimated extra cost: ${usd.format(overCredits * PRICE_PER_CREDIT)}`
+      : null,
+    compare
+      ? `• Compared with this point last cycle: ${compare.diffPct >= 0 ? "+" : "−"}${Math.abs(Math.round(compare.diffPct))}%`
+      : null,
+    topPerson
+      ? `• Top person: ${topPerson.name} (${num.format(topPerson.usage)} credits)`
+      : null,
+    topAgent
+      ? `• Top agent: ${topAgent.name} (${num.format(topAgent.credits)} credits in the export)`
+      : null,
+    `• Resets on ${longDate(cyc.end)}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   return (
     <div className="page">
       <header className="header">
         <div className="header__title">
-          <span className="app-icon" aria-hidden="true">
-            <svg viewBox="0 0 32 32">
-              <circle cx="16" cy="16" r="11" className="app-icon__ring" />
-              <path d="M16 5a11 11 0 0 1 11 11" className="app-icon__arc" />
-              <circle cx="16" cy="16" r="3" className="app-icon__dot" />
-            </svg>
+          <span className="brand">
+            <img className="brand__logo" src={enreapLogo} alt="Enreap" />
           </span>
+          <span className="brand__divider" aria-hidden="true" />
           <div>
             <h1>Rovo credit usage</h1>
             <p className="subtle">
@@ -2641,6 +4480,14 @@ export default function App() {
           <span className="subtle header__updated">
             Updated {ago(state.at, now)}
           </span>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setShowSummary(true)}
+          >
+            <Icon name="copy" size={16} />
+            Copy summary
+          </button>
           <button
             type="button"
             className={`btn ${state.loading ? "is-loading" : ""}`}
@@ -2659,86 +4506,235 @@ export default function App() {
         </SectionMessage>
       )}
 
-      <StatusBanner
-        pct={pct}
-        used={used}
-        allowance={allowance}
-        perDay={perDay}
-        forecast={forecast}
-        forecastPct={forecastPct}
-        cyc={cyc}
-        payg={payg}
-      />
-
-      <UsageCard
-        used={used}
-        allowance={allowance}
-        pct={pct}
-        cyc={cyc}
-        timePct={timePct}
-        perDay={perDay}
-        forecast={forecast}
-        forecastPct={forecastPct}
-        overCredits={overCredits}
-        payg={payg}
-      />
-
-      <Highlights
-        perDay={perDay}
-        budgetPerDay={budgetPerDay}
-        points={series.points}
-        actors={actors}
-        agentData={showAgents ? state.agentData : null}
-        onOpen={setTab}
-      />
-
-      <Tabs tabs={tabs} active={tab} onChange={setTab} />
-
-      {/* Panels stay mounted so search, sort and open rows survive tab switches. */}
-      <div
-        role="tabpanel"
-        id="panel-overview"
-        aria-labelledby="tab-overview"
-        hidden={tab !== "overview"}
-      >
-        <UsageChart
-          points={series.points}
-          days={series.days}
-          cyc={cyc}
-          allowance={allowance}
-          forecast={forecast}
-          perDay={perDay}
-          budgetPerDay={budgetPerDay}
-        />
+      {/* Period: this cycle (live) or the last 30/60/90 days (uploaded exports).
+          Everything below follows it except the Admin tab. */}
+      <div className="period-bar">
+        <span className="period-bar__label">Showing</span>
+        <PeriodSwitch period={period} onChange={setPeriod} />
       </div>
 
-      <div
-        role="tabpanel"
-        id="panel-people"
-        aria-labelledby="tab-people"
-        hidden={tab !== "people"}
-      >
-        <PeopleTab
-          actors={actors}
-          agentData={state.agentData}
-          onRetry={loadActors}
-        />
+      {!isRange && (
+        <>
+          <StatusBanner
+            pct={pct}
+            used={used}
+            allowance={allowance}
+            perDay={perDay}
+            forecast={forecast}
+            forecastPct={forecastPct}
+            cyc={cyc}
+            payg={payg}
+          />
+
+          <UsageCard
+            used={used}
+            allowance={allowance}
+            pct={pct}
+            cyc={cyc}
+            timePct={timePct}
+            perDay={perDay}
+            forecast={forecast}
+            forecastPct={forecastPct}
+            overCredits={overCredits}
+            payg={payg}
+            compare={compare}
+          />
+
+          <Highlights
+            perDay={perDay}
+            budgetPerDay={budgetPerDay}
+            points={series.points}
+            actors={actors}
+            agentData={showAgents ? state.agentData : null}
+            onOpen={setTab}
+          />
+        </>
+      )}
+
+      {/* 30/60/90-day view: loading, error, "no exports", or the summary. */}
+      {isRange && (
+        <>
+          {rangeState.loading && !rangeState.data && (
+            <>
+              <span className="sk sk--banner" />
+              <div className="card">
+                <span className="sk sk--big" />
+                <span className="sk sk--meter" />
+              </div>
+            </>
+          )}
+          {rangeState.error && (
+            <SectionMessage
+              appearance="error"
+              title={`Couldn't load the last ${period} days`}
+              actions={
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => loadRange(period)}
+                >
+                  Try again
+                </button>
+              }
+            >
+              {rangeState.error}. If you've just updated the app, deploy the
+              backend changes too.
+            </SectionMessage>
+          )}
+          {rangeState.data?.empty && (
+            <RangeEmpty
+              days={period}
+              isAdmin={isAdmin}
+              onOpenAdmin={() => setTab("admin")}
+            />
+          )}
+          {range && (
+            <>
+              <RangeNotice
+                range={range}
+                isAdmin={isAdmin}
+                onOpenAdmin={() => setTab("admin")}
+              />
+              <RangeUsageCard range={range} allowance={allowance} />
+              <RangeHighlights range={range} onOpen={setTab} />
+            </>
+          )}
+        </>
+      )}
+
+      <div className="tabs-row">
+        <Tabs tabs={tabs} active={tab} onChange={setTab} />
       </div>
 
-      {showAgents && (
+      {/* 60/90-day panels */}
+      {range && (
+        <>
+          <div
+            role="tabpanel"
+            id="panel-overview"
+            aria-labelledby="tab-overview"
+            hidden={tab !== "overview"}
+          >
+            <RangeChart range={range} />
+            <WeeklyPattern pattern={weekdayFromDaily(range.daily)} />
+          </div>
+          <div
+            role="tabpanel"
+            id="panel-people"
+            aria-labelledby="tab-people"
+            hidden={tab !== "people"}
+          >
+            <RangePeopleTab key={range.days} range={range} />
+          </div>
+          {showAgents && (
+            <div
+              role="tabpanel"
+              id="panel-agents"
+              aria-labelledby="tab-agents"
+              hidden={tab !== "agents"}
+            >
+              <AgentsTab
+                key={range.days}
+                agentData={range}
+                sourceLabel={rangeLabel}
+                isAdmin={isAdmin}
+                onOpenAdmin={() => setTab("admin")}
+              />
+            </div>
+          )}
+          {showAgents && (
+            <div
+              role="tabpanel"
+              id="panel-features"
+              aria-labelledby="tab-features"
+              hidden={tab !== "features"}
+            >
+              <FeaturesTab
+                agentData={range}
+                sourceLabel={rangeLabel}
+                isAdmin={isAdmin}
+                onOpenAdmin={() => setTab("admin")}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* This-cycle panels. They stay mounted (hidden) so search, sort and
+          open rows survive tab and period switches. */}
+      <div className={isRange ? "is-parked" : undefined}>
         <div
           role="tabpanel"
-          id="panel-agents"
-          aria-labelledby="tab-agents"
-          hidden={tab !== "agents"}
+          id={isRange ? undefined : "panel-overview"}
+          aria-labelledby="tab-overview"
+          hidden={isRange || tab !== "overview"}
         >
-          <AgentsTab
+          <UsageChart
+            points={series.points}
+            days={series.days}
+            cyc={cyc}
+            allowance={allowance}
+            forecast={forecast}
+            perDay={perDay}
+            budgetPerDay={budgetPerDay}
+            prevPoints={prevSeries ? prevSeries.points : null}
+          />
+          <div className="overview-grid">
+            <WhatIfPlanner
+              used={used}
+              allowance={allowance}
+              cyc={cyc}
+              perDay={perDay}
+              payg={payg}
+            />
+            <WeeklyPattern pattern={weekly} />
+          </div>
+        </div>
+
+        <div
+          role="tabpanel"
+          id={isRange ? undefined : "panel-people"}
+          aria-labelledby="tab-people"
+          hidden={isRange || tab !== "people"}
+        >
+          {actorRows.length > 0 && <NearLimit rows={actorRows} />}
+          <PeopleTab
+            actors={actors}
             agentData={state.agentData}
-            isAdmin={isAdmin}
-            onOpenAdmin={() => setTab("admin")}
+            onRetry={loadActors}
           />
         </div>
-      )}
+
+        {showAgents && (
+          <div
+            role="tabpanel"
+            id={isRange ? undefined : "panel-agents"}
+            aria-labelledby="tab-agents"
+            hidden={isRange || tab !== "agents"}
+          >
+            <AgentsTab
+              agentData={state.agentData}
+              isAdmin={isAdmin}
+              onOpenAdmin={() => setTab("admin")}
+            />
+          </div>
+        )}
+
+        {showAgents && (
+          <div
+            role="tabpanel"
+            id={isRange ? undefined : "panel-features"}
+            aria-labelledby="tab-features"
+            hidden={isRange || tab !== "features"}
+          >
+            <FeaturesTab
+              agentData={state.agentData}
+              isAdmin={isAdmin}
+              onOpenAdmin={() => setTab("admin")}
+            />
+          </div>
+        )}
+      </div>
 
       {isAdmin && (
         <div
@@ -2748,6 +4744,7 @@ export default function App() {
           hidden={tab !== "admin"}
           className="admin-grid"
         >
+          <AlertsCard />
           <UsageUpload
             resetDate={meter.resetDate}
             liveUsed={used}
@@ -2764,9 +4761,18 @@ export default function App() {
       <Glossary />
 
       <footer className="foot">
-        Read-only. Totals from the Atlassian Meters API; agent details from
+        Totals from the Atlassian Meters API; agent and feature details from
         uploaded CSV exports. Forecasts are estimates.
       </footer>
+
+      {showSummary && (
+        <SummaryDialog
+          text={summaryText}
+          onClose={() => setShowSummary(false)}
+          onCopied={() => flash("Summary copied")}
+        />
+      )}
+      <Toast text={toast} />
     </div>
   );
 }
