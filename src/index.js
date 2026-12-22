@@ -22,7 +22,7 @@ const ORG_ID_KEY = "org:id";
 const ORG_SECRET_KEY = "org:apiKey";
 const ORG_META_KEY = "org:meta";
 const NOT_CONFIGURED = "NOT_CONFIGURED";
-// Org IDs look like "0194082j-8bcd-18d6-...": letters, digits and dashes.
+// Org IDs look like "0194...": letters, digits and dashes.
 const ORG_ID_RE = /^[0-9a-z][0-9a-z-]{19,63}$/i;
 // Organization API keys are long tokens without spaces.
 const API_KEY_RE = /^[A-Za-z0-9_\-=.+/]{20,1024}$/;
