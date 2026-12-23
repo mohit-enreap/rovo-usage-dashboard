@@ -11,86 +11,85 @@
    ===================================================================== */
 
 /* ---------- tokens ----------
-   Colour theme taken from the "UBP Enablement" deck:
-     forest ink   #1F3D2B  headings, highlight panels
-     brand green  #2E7D32  icons, key numbers, primary actions
-     card fills   #EEF6EC / #F3F8F1, pills #DDEDD8
-     outlines     #B9D6B3 (2px), dashed #8FB58A
-     amber note   #FDF1D8 fill, #C77700 border, #5C3300 text
-   Fonts are unchanged (Atlassian font tokens / system stack).
-   A dark variant follows for Jira's dark mode.
+   Atlassian Design System tokens (--ds-*) with light fallbacks. Jira swaps
+   in dark values after view.theme.enable(), so no separate dark block.
+   Surfaces, borders and text are neutral like the rest of Jira. Green
+   (enreap) is used for data marks and the primary button only; green and
+   amber elsewhere keep their meaning (success, warning).
 ---------------------------------------------------------------- */
 .page {
   /* surfaces */
-  --c-surface: #ffffff;
-  --c-raised: #ffffff;
-  --c-overlay: #ffffff;
-  --c-sunken: #f3f8f1;
-  --c-hover: #eef6ec;
-  --c-press: #ddedd8;
-  --c-neutral: #eef6ec;
-  --c-neutral-hover: #ddedd8;
-  --c-selected: #eef6ec;
+  --c-surface: var(--ds-surface, #ffffff);
+  --c-raised: var(--ds-surface-raised, #ffffff);
+  --c-overlay: var(--ds-surface-overlay, #ffffff);
+  --c-sunken: var(--ds-surface-sunken, #f7f8f9);
+  --c-hover: var(--ds-background-neutral-subtle-hovered, #f1f2f4);
+  --c-press: var(--ds-background-neutral-subtle-pressed, #dcdfe4);
+  --c-neutral: var(--ds-background-neutral, #f1f2f4);
+  --c-neutral-hover: var(--ds-background-neutral-hovered, #dcdfe4);
+  --c-selected: var(--ds-background-selected, #e9f2ff);
 
-  /* deck-specific fills */
-  --c-fill: #eef6ec;
-  --c-fill-2: #f3f8f1;
-  --c-pill: #ddedd8;
-  --c-row-line: #ddedd8;
-  --c-dash: #8fb58a;
+  /* old deck fills, now neutral */
+  --c-fill: var(--ds-background-neutral, #f1f2f4);
+  --c-fill-2: var(--ds-surface-sunken, #f7f8f9);
+  --c-pill: var(--ds-background-neutral, #f1f2f4);
+  --c-row-line: var(--ds-border, #dcdfe4);
+  --c-dash: var(--ds-border-bold, #8590a2);
 
-  /* dark highlight panel (the deck's "In short" / "Extra usage" boxes) */
-  --c-panel: #1f3d2b;
-  --c-panel-text: #ffffff;
-  --c-panel-subtle: #ddedd8;
-  --c-panel-accent: #9fd49a;
+  --c-panel: var(--ds-surface-sunken, #f7f8f9);
+  --c-panel-text: var(--ds-text, #172b4d);
+  --c-panel-subtle: var(--ds-text-subtle, #44546f);
+  --c-panel-accent: #2e7d32;
 
   /* text */
-  --c-text: #1f3d2b;
-  --c-text-subtle: #42524a;
-  --c-text-subtlest: #66766c;
-  --c-text-inverse: #ffffff;
-  --c-link: #2e7d32;
+  --c-text: var(--ds-text, #172b4d);
+  --c-text-subtle: var(--ds-text-subtle, #44546f);
+  --c-text-subtlest: var(--ds-text-subtlest, #626f86);
+  --c-text-inverse: var(--ds-text-inverse, #ffffff);
+  --c-link: var(--ds-link, #0c66e4);
 
   /* borders */
-  --c-border: #b9d6b3;
-  --c-border-bold: #8fb58a;
-  --c-focus: #2e7d32;
+  --c-border: var(--ds-border, #dcdfe4);
+  --c-border-bold: var(--ds-border-bold, #8590a2);
+  --c-focus: var(--ds-border-focused, #388bff);
 
-  /* brand + semantic */
+  /* brand: data and the primary button */
   --c-brand: #2e7d32;
   --c-brand-hover: #1f5f23;
-  --c-brand-text: #2e7d32;
-  --c-success: #2e7d32;
-  --c-success-text: #1f5f23;
-  --c-success-bg: #ddedd8;
-  --c-warning: #c77700;
-  --c-warning-text: #8a5200;
-  --c-warning-bg: #fdf1d8;
-  --c-warn-border: #c77700;
-  --c-warn-ink: #5c3300;
-  --c-danger: #b3261e;
-  --c-danger-text: #8c1d18;
-  --c-danger-bg: #fbe9e7;
-  --c-info: #2e7d32;
-  --c-info-bg: #eef6ec;
-  --c-discovery: #2e7d32;
-  --c-discovery-text: #1f3d2b;
-  --c-discovery-bg: #ddedd8;
+  --c-brand-text: var(--ds-text, #172b4d);
 
-  /* charts */
+  /* semantic (ADS) */
+  --c-success: var(--ds-icon-success, #22a06b);
+  --c-success-text: var(--ds-text-success, #216e4e);
+  --c-success-bg: var(--ds-background-success, #dcfff1);
+  --c-warning: var(--ds-icon-warning, #e56910);
+  --c-warning-text: var(--ds-text-warning, #a54800);
+  --c-warning-bg: var(--ds-background-warning, #fff7d6);
+  --c-warn-border: var(--ds-border-warning, #e56910);
+  --c-warn-ink: var(--ds-text-warning, #a54800);
+  --c-danger: var(--ds-icon-danger, #c9372c);
+  --c-danger-text: var(--ds-text-danger, #ae2e24);
+  --c-danger-bg: var(--ds-background-danger, #ffeceb);
+  --c-info: var(--ds-icon-information, #1d7afc);
+  --c-info-bg: var(--ds-background-information, #e9f2ff);
+  --c-discovery: var(--ds-icon-discovery, #8270db);
+  --c-discovery-text: var(--ds-text-discovery, #5e4db2);
+  --c-discovery-bg: var(--ds-background-discovery, #f3f0ff);
+
+  /* charts: one green series, neutral reference lines */
   --c-chart-brand: #2e7d32;
-  --c-chart-over: #c77700;
-  --c-chart-line: #2e7d32;
-  --c-chart-neutral: #8fb58a;
-  --c-chart-danger: #b3261e;
+  --c-chart-over: var(--ds-chart-warning-bold, #e56910);
+  --c-chart-line: var(--ds-chart-neutral, #8590a2);
+  --c-chart-neutral: var(--ds-border, #dcdfe4);
+  --c-chart-danger: var(--ds-chart-danger-bold, #c9372c);
 
-  /* elevation: the deck is flat, only floating things get a shadow */
   --shadow-raised: none;
-  --shadow-overlay:
-    0 6px 16px rgba(31, 61, 43, 0.16), 0 0 1px rgba(31, 61, 43, 0.3);
+  --shadow-overlay: var(
+    --ds-shadow-overlay,
+    0 8px 12px rgba(9, 30, 66, 0.15),
+    0 0 1px rgba(9, 30, 66, 0.31)
+  );
 
-  /* type: unchanged */
   --f-body: var(
     --ds-font-family-body,
     ui-sans-serif,
@@ -111,10 +110,10 @@
     monospace
   );
 
-  /* radius + spacing: deck uses soft 10px corners */
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 14px;
+  /* ADS radius (4 / 6 / 8) and 8px spacing grid */
+  --r-sm: 4px;
+  --r-md: 8px;
+  --r-lg: 8px;
   --s-050: 4px;
   --s-100: 8px;
   --s-150: 12px;
@@ -125,67 +124,11 @@
   --ease: cubic-bezier(0.15, 1, 0.3, 1);
 }
 
-/* Dark variant: same forest family, tuned for Jira dark mode */
 html[data-color-mode="dark"] .page {
-  --c-surface: #161d18;
-  --c-raised: #1b241e;
-  --c-overlay: #223027;
-  --c-sunken: #18211b;
-  --c-hover: #22332a;
-  --c-press: #2b4134;
-  --c-neutral: #22332a;
-  --c-neutral-hover: #2b4134;
-  --c-selected: #1f3328;
-
-  --c-fill: #1f2e25;
-  --c-fill-2: #1a2620;
-  --c-pill: #29402f;
-  --c-row-line: #263a2d;
-  --c-dash: #4f7a58;
-
-  --c-panel: #12301f;
-  --c-panel-text: #e6f2e8;
-  --c-panel-subtle: #b9d6b3;
-  --c-panel-accent: #9fd49a;
-
-  --c-text: #e2ede4;
-  --c-text-subtle: #b4c4b8;
-  --c-text-subtlest: #8ea294;
-  --c-text-inverse: #0f1f14;
-  --c-link: #7fd083;
-
-  --c-border: #355a3e;
-  --c-border-bold: #4f7a58;
-  --c-focus: #7fd083;
-
-  --c-brand: #5db862;
-  --c-brand-hover: #74c878;
-  --c-brand-text: #7fd083;
-  --c-success: #5db862;
-  --c-success-text: #9fd49a;
-  --c-success-bg: #24402c;
-  --c-warning: #e39a2b;
-  --c-warning-text: #f3c98b;
-  --c-warning-bg: #3a2a0c;
-  --c-warn-border: #c77700;
-  --c-warn-ink: #f3d3a2;
-  --c-danger: #f2786d;
-  --c-danger-text: #f7a49c;
-  --c-danger-bg: #3e1c19;
-  --c-info: #7fd083;
-  --c-info-bg: #1f2e25;
-  --c-discovery: #7fd083;
-  --c-discovery-text: #e2ede4;
-  --c-discovery-bg: #24402c;
-
-  --c-chart-brand: #5db862;
-  --c-chart-over: #e39a2b;
-  --c-chart-line: #7fd083;
-  --c-chart-neutral: #557a5e;
-  --c-chart-danger: #f2786d;
-
-  --shadow-overlay:
-    0 8px 20px rgba(0, 0, 0, 0.45), 0 0 1px rgba(159, 212, 154, 0.25);
+  --c-brand: #57a55a;
+  --c-brand-hover: #6fbf72;
+  --c-chart-brand: #57a55a;
+  --c-panel-accent: #57a55a;
 }
 
 /* ---------- page ---------- */
@@ -3776,4 +3719,133 @@ html[data-color-mode="dark"] .brand {
 }
 .path b {
   font-weight: 600;
+}
+
+/* ---------- v1 redesign: plain summary, no tiles ---------- */
+.summary {
+  padding: var(--s-300) 0;
+  border-bottom: 1px solid var(--c-border);
+  margin-bottom: var(--s-300);
+}
+.summary p {
+  margin: 0;
+}
+.summary__total {
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--c-text-subtle);
+}
+.summary__num {
+  font-size: 28px;
+  line-height: 32px;
+  font-weight: 650;
+  color: var(--c-text);
+  margin-right: var(--s-050);
+}
+.summary__facts {
+  margin-top: var(--s-050) !important;
+  color: var(--c-text-subtle);
+}
+.summary__who {
+  margin-top: var(--s-200) !important;
+  max-width: 72ch;
+}
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--c-link);
+  cursor: pointer;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.link:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.allowance {
+  margin-top: var(--s-200);
+  max-width: 560px;
+}
+.bar {
+  display: block;
+  height: 8px;
+  margin-top: var(--s-100);
+  border-radius: 4px;
+  background: var(--c-neutral);
+  overflow: hidden;
+}
+.bar__fill {
+  display: block;
+  height: 100%;
+  background: var(--c-brand);
+}
+.bar__fill.is-high {
+  background: var(--c-warning);
+}
+.bar__fill.is-over {
+  background: var(--c-danger);
+}
+.summary .cycles {
+  margin-top: var(--s-300);
+}
+.cycles__note {
+  color: var(--c-text-subtlest);
+  font-weight: 400;
+}
+.header__source {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* quieter cards: neutral border, no tint, ADS radius */
+.page .card {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+/* numbered steps: plain numbers, not filled circles */
+.page .steps li::before {
+  background: none;
+  border: 0;
+  color: var(--c-text-subtle);
+  font-weight: 600;
+  width: auto;
+  min-width: 16px;
+  height: auto;
+  content: counter(step) ".";
+}
+
+/* drop zone: text only */
+.page .drop__icon {
+  display: none;
+}
+
+/* tab counts as neutral badges */
+.page .tab__count {
+  background: var(--c-neutral);
+  color: var(--c-text-subtle);
+  border-radius: 8px;
+  font-weight: 400;
+}
+
+/* avatars: neutral initials */
+.page .avatar {
+  background: var(--c-neutral);
+  color: var(--c-text-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page *,
+  .page *::before,
+  .page *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

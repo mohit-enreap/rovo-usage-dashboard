@@ -52,13 +52,6 @@ function cycleStartFor(iso, anchorDay) {
   return new Date(start).toISOString().slice(0, 10);
 }
 
-// Percentage of allowance -> colour family.
-function tone(pct) {
-  if (pct >= 100) return "danger";
-  if (pct >= 80) return "warning";
-  return "ok";
-}
-
 // Round a chart maximum up to a "nice" number (1, 2, 5 × 10^n).
 function niceMax(v) {
   if (v <= 0) return 1;
@@ -136,16 +129,6 @@ function plural(n, one, many) {
   return `${num.format(n)} ${n === 1 ? one : many}`;
 }
 
-function exportLabel(ad) {
-  if (!ad || ad.empty) return "";
-  const latest = /^\d{4}-\d{2}-\d{2}/.test(ad.latestDate || "")
-    ? shortDate(ad.latestDate.slice(0, 10))
-    : "—";
-  return `From the usage export for the cycle starting ${shortDate(ad.cycle)}${
-    ad.isCurrent ? "" : " (not the current cycle)"
-  }. Latest event ${latest}, uploaded ${dateTimeOf(ad.uploadedAt)}.`;
-}
-
 // Stable, well-spread hue for avatar colours.
 function hueOf(str) {
   let h = 2166136261;
@@ -164,14 +147,6 @@ function initialsOf(name) {
   const a = parts[0]?.[0] || "?";
   const b = parts.length > 1 ? parts[parts.length - 1][0] : "";
   return (a + b).toUpperCase();
-}
-
-function prefersReducedMotion() {
-  try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch (e) {
-    return false;
-  }
 }
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -217,30 +192,6 @@ async function copyText(text) {
    Hooks
    ===================================================================== */
 
-// Counts a number up once on load (skipped for reduced motion).
-function useCountUp(target, duration = 900) {
-  const [value, setValue] = useState(prefersReducedMotion() ? target : 0);
-  const fromRef = useRef(0);
-  useEffect(() => {
-    if (prefersReducedMotion()) {
-      setValue(target);
-      return undefined;
-    }
-    const from = fromRef.current;
-    let raf;
-    const t0 = performance.now();
-    const step = (t) => {
-      const k = Math.min(1, (t - t0) / duration);
-      setValue(from + (target - from) * (1 - (1 - k) ** 3));
-      if (k < 1) raf = requestAnimationFrame(step);
-      else fromRef.current = target;
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [target, duration]);
-  return value;
-}
-
 // Re-renders every 30s so "updated x min ago" stays correct.
 function useNow(interval = 30000) {
   const [now, setNow] = useState(Date.now());
@@ -274,16 +225,6 @@ function useSort(rows, initialKey, initialDir = "desc") {
         : { key, dir: typeof rows[0]?.[key] === "string" ? "asc" : "desc" },
     );
   return [sorted, sort, toggle];
-}
-
-let uid = 0;
-function useId(prefix) {
-  const ref = useRef(null);
-  if (ref.current == null) {
-    uid += 1;
-    ref.current = `${prefix}-${uid}`;
-  }
-  return ref.current;
 }
 
 /* =====================================================================
@@ -542,26 +483,6 @@ function SectionMessage({
   );
 }
 
-// Small "?" that explains a figure in plain words (hover or focus).
-function InfoTip({ children, label = "What does this mean?" }) {
-  const id = useId("tip");
-  return (
-    <span className="infotip">
-      <button
-        type="button"
-        className="infotip__btn"
-        aria-label={label}
-        aria-describedby={id}
-      >
-        <Icon name="help" size={14} />
-      </button>
-      <span role="tooltip" id={id} className="infotip__bubble">
-        {children}
-      </span>
-    </span>
-  );
-}
-
 function Avatar({ name, id, size = "md" }) {
   return (
     <span
@@ -677,26 +598,6 @@ function Pagination({ page, pages, onChange, total, from, to }) {
   );
 }
 
-function Figure({ label, value, hint, tip, toneName, icon }) {
-  return (
-    <div className="figure">
-      <span className="figure__label">
-        {icon && (
-          <span className="figure__icon">
-            <Icon name={icon} size={14} />
-          </span>
-        )}
-        {label}
-        {tip && <InfoTip label={`About ${label}`}>{tip}</InfoTip>}
-      </span>
-      <span className={`figure__value ${toneName ? `t-${toneName}` : ""}`}>
-        {value}
-      </span>
-      {hint && <span className="figure__hint">{hint}</span>}
-    </div>
-  );
-}
-
 /* =====================================================================
    4b. People
    ===================================================================== */
@@ -745,7 +646,7 @@ function PersonAgents({ list, agentData }) {
    4c. Agents
    ===================================================================== */
 
-function AgentsTab({ agentData, onOpenAdmin, isAdmin, sourceLabel }) {
+function AgentsTab({ agentData, onOpenAdmin, isAdmin }) {
   const [open, setOpen] = useState(null);
   const agents = useMemo(
     () =>
@@ -795,7 +696,7 @@ function AgentsTab({ agentData, onOpenAdmin, isAdmin, sourceLabel }) {
   return (
     <Card
       title="Agents"
-      description={`Which Rovo agents used credits, and who ran them. ${sourceLabel || exportLabel(agentData)}`}
+      description={`${plural(agentData.agents.filter((a) => a.id).length, "agent", "agents")} used credits. Open one to see who ran it.`}
     >
       {agents.some((a) => !a.named) && (
         <SectionMessage appearance="information">
@@ -1446,11 +1347,7 @@ function WeeklyPattern({ pattern }) {
   const max = Math.max(1, ...known);
   if (daysCounted < 7) {
     return (
-      <Card
-        className="weekly"
-        title="Weekly pattern"
-        description="Average credits for each day of the week."
-      >
+      <Card className="weekly" title="Weekly pattern">
         <div className="weekly__empty">
           <Icon name="calendar" size={22} />
           <p className="subtle">
@@ -1478,11 +1375,7 @@ function WeeklyPattern({ pattern }) {
       : "";
 
   return (
-    <Card
-      className="weekly"
-      title="Weekly pattern"
-      description="Average credits for each day of the week."
-    >
+    <Card className="weekly" title="Weekly pattern">
       <div className="weekly__grid" role="list">
         {avg.map((v, i) => {
           const level = v == null ? 0 : v / max;
@@ -1581,7 +1474,7 @@ function Sparkline({ values, unit = "days" }) {
    Credits by feature
    ===================================================================== */
 
-function FeaturesTab({ agentData, isAdmin, onOpenAdmin, sourceLabel }) {
+function FeaturesTab({ agentData, isAdmin, onOpenAdmin }) {
   if (!agentData || agentData.denied) return null;
   const features = agentData.features || [];
   if (agentData.empty || !features.length) {
@@ -1623,7 +1516,7 @@ function FeaturesTab({ agentData, isAdmin, onOpenAdmin, sourceLabel }) {
   return (
     <Card
       title="Credits by feature"
-      description={`Which parts of Rovo used credits. ${sourceLabel || exportLabel(agentData)}`}
+      description={`${plural(agentData.features.length, "part", "parts")} of Rovo used credits.`}
     >
       <div
         className="fstrip"
@@ -1818,33 +1711,31 @@ function weekdayFromDaily(daily) {
 // One line under the tabs saying where the 60/90-day numbers come from
 // and whether the uploaded exports cover the whole period.
 function RangeNotice({ range, isAdmin, onOpenAdmin }) {
-  const { days, from, to, coverage } = range;
+  const { from, to, coverage } = range;
   const missingStart = Math.round(
     (Date.parse(coverage.from) - Date.parse(from)) / DAY,
   );
   const missingEnd = Math.round(
     (Date.parse(to) - Date.parse(coverage.to)) / DAY,
   );
-  const gaps = missingStart > 0;
+  if (missingStart <= 0 && missingEnd <= 1) return null;
   return (
     <SectionMessage
-      appearance={gaps ? "warning" : "information"}
-      title={`Last ${days} days: ${shortDate(from)} – ${shortDate(to)}`}
+      appearance="warning"
+      title={`The exports only cover ${shortDate(coverage.from)} to ${shortDate(coverage.to)}`}
       actions={
-        gaps && isAdmin ? (
+        missingStart > 0 && isAdmin ? (
           <button type="button" className="btn" onClick={onOpenAdmin}>
             Upload an older export
           </button>
         ) : null
       }
     >
-      These numbers come from the usage exports uploaded in Admin. The exports
-      cover {shortDate(coverage.from)} – {shortDate(coverage.to)}.
-      {gaps
-        ? ` The first ${plural(missingStart, "day has", "days have")} no data yet.`
+      {missingStart > 0
+        ? `The first ${plural(missingStart, "day", "days")} of this period aren't in any upload yet. `
         : ""}
       {missingEnd > 1
-        ? ` The last ${plural(missingEnd, "day", "days")} appear after a newer export is uploaded.`
+        ? `Activity after ${shortDate(coverage.to)} appears once a newer export is uploaded.`
         : ""}
     </SectionMessage>
   );
@@ -1939,7 +1830,7 @@ function RangeChart({ range }) {
   return (
     <Card
       title={`Usage over the last ${days} days`}
-      description="Credits per day from the uploaded exports. The line is the 7-day average, which smooths out weekends."
+      description="The line is the 7-day average."
     >
       <div className="chart" onMouseLeave={() => setHover(null)}>
         <svg
@@ -2106,7 +1997,7 @@ function RangePeopleTab({ range }) {
   return (
     <Card
       title="People"
-      description={`${plural(range.rows.length, "person", "people")} used credits in the last ${range.days} days. Select a name to see which agents they used.`}
+      description={`${plural(range.rows.length, "person", "people")} used credits in the last ${range.days} days.`}
       actions={
         <label className="search">
           <Icon name="search" size={16} />
@@ -2238,222 +2129,124 @@ function RangePeopleTab({ range }) {
    against the allowance, and what a 30-day month uses at this rate.
    ===================================================================== */
 
-function RangeUsageCard({ range }) {
-  const { days, from, to, total, daily, peopleCount, cycles = [] } = range;
+// Overview summary: one block of plain sentences instead of a grid of
+// tiles. Every number appears once, next to what it means.
+function RangeSummary({ range, onOpen }) {
+  const { from, to, total, daily, peopleCount, cycles = [] } = range;
   const allowance = range.allowance || 0;
-  const animated = useCountUp(total);
   const covered = daily.filter((d) => d.credits != null);
   const perDay = covered.length ? total / covered.length : 0;
   const monthly = Math.round(perDay * 30);
   const monthlyPct = allowance ? (monthly / allowance) * 100 : 0;
-  const busiest = covered.reduce(
-    (b, d) => (!b || d.credits > b.credits ? d : b),
-    null,
-  );
   const scale = Math.max(allowance, ...cycles.map((c) => c.credits)) || 1;
 
-  return (
-    <section className="usage card">
-      <div className="usage__top">
-        <div>
-          <p className="usage__eyebrow">Credits used in the last {days} days</p>
-          <div className="big">
-            <span className="big__num">{num.format(Math.round(animated))}</span>
-            <span className="big__of">
-              {shortDate(from)} – {shortDate(to)}
-            </span>
-          </div>
-        </div>
-        {allowance > 0 && (
-          <div className="usage__pct">
-            <span
-              className={`ring ring--${tone(monthlyPct)}`}
-              style={{ "--p": Math.min(monthlyPct, 100) }}
-            >
-              <span className="ring__val">{Math.round(monthlyPct)}%</span>
-            </span>
-            <span className="subtle usage__pct-label">
-              of the allowance per 30 days
-            </span>
-          </div>
-        )}
-      </div>
-
-      <div className="cycles">
-        <h3 className="cycles__title">
-          By billing cycle
-          <InfoTip label="About the billing cycle bars">
-            Each bar is one billing cycle
-            {allowance > 0
-              ? `, measured against the allowance of ${num.format(allowance)} credits`
-              : ""}
-            . Only the days inside the chosen period are counted.
-          </InfoTip>
-        </h3>
-        <ul className="cycles__list">
-          {cycles.map((c) => {
-            const pct = allowance ? (c.credits / allowance) * 100 : 0;
-            const endShown = new Date(`${c.end}T00:00:00Z`);
-            return (
-              <li key={c.start}>
-                <span className="cycles__label">
-                  {shortDate(c.start)} – {monthDay(endShown)}
-                  {c.current ? (
-                    <Lozenge appearance="inprogress">This cycle</Lozenge>
-                  ) : !c.inWindow ? (
-                    <Lozenge>Partly in period</Lozenge>
-                  ) : null}
-                </span>
-                <span className="cycles__track" aria-hidden="true">
-                  <span
-                    className={`cycles__fill ${pct >= 100 ? "is-over" : pct >= 80 ? "is-high" : ""}`}
-                    style={{ width: `${(c.credits / scale) * 100}%` }}
-                  />
-                  {allowance > 0 && (
-                    <span
-                      className="cycles__cap"
-                      style={{ left: `${(allowance / scale) * 100}%` }}
-                    />
-                  )}
-                </span>
-                <span className="cycles__val">
-                  {num.format(c.credits)}
-                  {allowance > 0 && (
-                    <small>{Math.round(pct)}% of allowance</small>
-                  )}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-
-      <div className="figures">
-        <Figure
-          icon="trend"
-          label="Average per day"
-          value={num.format(Math.round(perDay))}
-          hint={`over ${plural(covered.length, "day", "days")} with export data`}
-          tip="Total credits divided by the days the uploaded exports cover."
-        />
-        <Figure
-          icon="calendar"
-          label="A 30-day month at this rate"
-          value={num.format(monthly)}
-          hint={
-            allowance > 0
-              ? `${Math.round(monthlyPct)}% of the ${compact.format(allowance)} allowance`
-              : "Set the allowance in Admin to compare"
-          }
-          toneName={allowance > 0 ? tone(monthlyPct) : undefined}
-          tip="The average per day multiplied by 30."
-        />
-        <Figure
-          icon="bars"
-          label="Busiest day"
-          value={busiest ? num.format(busiest.credits) : "—"}
-          hint={busiest ? dayName(busiest.day) : "No data"}
-        />
-        <Figure
-          icon="person"
-          label="People"
-          value={num.format(peopleCount)}
-          hint={`used credits in these ${days} days`}
-        />
-      </div>
-
-      <footer className="usage__foot">
-        <Lozenge>From exports</Lozenge>
-        <span>Built from the usage exports uploaded in Admin.</span>
-      </footer>
-    </section>
-  );
-}
-
-function RangeHighlights({ range, onOpen }) {
-  const topPerson = range.rows[0] || null;
+  const share = (n) => `${Math.round((n / (total || 1)) * 100)}%`;
+  const topPerson = range.people !== "hidden" ? range.rows[0] : null;
   const topAgent = (range.agents || []).find((a) => a.id) || null;
   const topFeature = (range.features || [])[0] || null;
-  const week = weekdayFromDaily(range.daily);
+  const week = weekdayFromDaily(daily);
   const known = week.avg.filter((v) => v != null);
-  const busiestDay = known.length ? week.avg.indexOf(Math.max(...known)) : -1;
-  const total = range.total || 1;
+  const busiest = known.length ? week.avg.indexOf(Math.max(...known)) : -1;
 
-  const tiles = [
-    {
-      key: "person",
-      tab: "people",
-      label: "Top person",
-      value: topPerson?.name,
-      hint: topPerson
-        ? `${num.format(topPerson.usage)} credits, ${Math.round((topPerson.usage / total) * 100)}% of the total`
-        : "No usage",
-      icon: topPerson ? (
-        <Avatar name={topPerson.name} id={topPerson.id} size="lg" />
-      ) : null,
-      iconName: "person",
-    },
-    {
-      key: "agent",
-      tab: "agents",
-      label: "Top agent",
-      value: topAgent?.name,
-      hint: topAgent
-        ? `${num.format(topAgent.credits)} credits`
-        : "No agent usage",
-      iconName: "agent",
-    },
-    {
-      key: "feature",
-      tab: "features",
-      label: "Top feature",
-      value: topFeature?.name,
-      hint: topFeature
-        ? `${num.format(topFeature.credits)} credits, ${Math.round((topFeature.credits / total) * 100)}% of the total`
-        : "No feature data",
-      iconName: "layers",
-    },
-    {
-      key: "weekday",
-      tab: "overview",
-      label: "Busiest weekday",
-      value: busiestDay >= 0 ? WEEKDAYS_LONG[busiestDay] : null,
-      hint:
-        busiestDay >= 0
-          ? `about ${num.format(Math.round(week.avg[busiestDay]))} credits on average`
-          : "Needs a week of data",
-      iconName: "calendar",
-    },
-  ];
+  const facts = [
+    `${num.format(Math.round(perDay))} a day on average`,
+    plural(peopleCount, "person", "people"),
+    busiest >= 0 ? `busiest on ${WEEKDAYS_LONG[busiest]}s` : null,
+  ].filter(Boolean);
+
+  const link = (tab, text) => (
+    <button type="button" className="link" onClick={() => onOpen(tab)}>
+      {text}
+    </button>
+  );
 
   return (
-    <div className="highlights">
-      {tiles.map((t) => (
-        <button
-          key={t.key}
-          type="button"
-          className="hl hl--link"
-          onClick={() => onOpen(t.tab)}
-          disabled={!t.value}
-        >
-          {t.icon || (
-            <span className="hl__icon">
-              <Icon name={t.iconName} size={18} />
-            </span>
+    <section className="summary">
+      <p className="summary__total">
+        <span className="summary__num">{num.format(total)}</span> credits used{" "}
+        {longDate(from)} to {longDate(to)}
+      </p>
+      <p className="summary__facts">{facts.join(" · ")}</p>
+
+      {(topPerson || topAgent || topFeature) && (
+        <p className="summary__who">
+          {topPerson && (
+            <>
+              {link("people", topPerson.name)} used the most (
+              {num.format(topPerson.usage)}, {share(topPerson.usage)}).{" "}
+            </>
           )}
-          <div className="hl__body">
-            <span className="hl__label">{t.label}</span>
-            <span className="hl__value hl__value--name">{t.value || "—"}</span>
-            <span className="hl__hint">{t.hint}</span>
-          </div>
-          {t.value && (
-            <span className="hl__go" aria-hidden="true">
-              <Icon name="chevron" size={16} />
-            </span>
+          {topAgent && (
+            <>
+              The busiest agent was {link("agents", topAgent.name)} (
+              {num.format(topAgent.credits)}).{" "}
+            </>
           )}
-        </button>
-      ))}
-    </div>
+          {topFeature && (
+            <>
+              {link("features", topFeature.name)} accounts for{" "}
+              {share(topFeature.credits)} of all credits.
+            </>
+          )}
+        </p>
+      )}
+
+      {allowance > 0 && (
+        <div className="allowance">
+          <p>
+            At this rate a 30-day month uses about <b>{num.format(monthly)}</b>{" "}
+            credits, {Math.round(monthlyPct)}% of your {num.format(allowance)}{" "}
+            allowance.
+          </p>
+          <span className="bar" aria-hidden="true">
+            <span
+              className={`bar__fill ${monthlyPct >= 100 ? "is-over" : monthlyPct >= 80 ? "is-high" : ""}`}
+              style={{ width: `${Math.min(monthlyPct, 100)}%` }}
+            />
+          </span>
+        </div>
+      )}
+
+      {cycles.length > 0 && (
+        <div className="cycles">
+          <h3 className="cycles__title">Credits by billing cycle</h3>
+          <ul className="cycles__list">
+            {cycles.map((c) => {
+              const pct = allowance ? (c.credits / allowance) * 100 : 0;
+              const endShown = new Date(`${c.end}T00:00:00Z`);
+              return (
+                <li key={c.start}>
+                  <span className="cycles__label">
+                    {shortDate(c.start)} to {monthDay(endShown)}
+                    {c.current ? (
+                      <span className="cycles__note"> · current</span>
+                    ) : !c.inWindow ? (
+                      <span className="cycles__note"> · partly in period</span>
+                    ) : null}
+                  </span>
+                  <span className="cycles__track" aria-hidden="true">
+                    <span
+                      className={`cycles__fill ${pct >= 100 ? "is-over" : pct >= 80 ? "is-high" : ""}`}
+                      style={{ width: `${(c.credits / scale) * 100}%` }}
+                    />
+                    {allowance > 0 && (
+                      <span
+                        className="cycles__cap"
+                        style={{ left: `${(allowance / scale) * 100}%` }}
+                      />
+                    )}
+                  </span>
+                  <span className="cycles__val">
+                    {num.format(c.credits)}
+                    {allowance > 0 && <small>{Math.round(pct)}%</small>}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -2512,7 +2305,7 @@ function Glossary() {
     <details className="glossary">
       <summary>
         <Icon name="help" size={16} />
-        About these numbers
+        How credits are counted
         <span className="glossary__chev">
           <Icon name="chevron" size={14} />
         </span>
@@ -3152,9 +2945,6 @@ export default function App() {
   const setupDone = setupSteps(state.status).every((x) => x.done);
   const isAdmin = !!role?.admin;
   const peopleVisible = range ? range.people !== "hidden" : true;
-  const rangeLabel = range
-    ? `From uploaded usage exports, ${shortDate(range.from)} – ${shortDate(range.to)}.`
-    : "";
   const afterUpload = () => {
     setRanges({});
     load();
@@ -3216,16 +3006,19 @@ export default function App() {
           <span className="brand__divider" aria-hidden="true" />
           <div>
             <h1>Rovo credit usage</h1>
-            <p className="subtle">
-              {range
-                ? `${longDate(range.from)} – ${longDate(range.to)}`
-                : "From uploaded usage exports"}
+            <p className="subtle header__source">
+              {range?.uploadedAt
+                ? `From the usage export uploaded ${dateTimeOf(range.uploadedAt)}`
+                : "No usage export uploaded yet"}
             </p>
           </div>
         </div>
         <div className="header__actions">
-          <span className="subtle header__updated">
-            Updated {ago(state.at, now)}
+          <span
+            className="subtle header__updated"
+            title={state.at ? state.at.toLocaleString() : undefined}
+          >
+            Refreshed {ago(state.at, now)}
           </span>
           <button
             type="button"
@@ -3303,8 +3096,7 @@ export default function App() {
             isAdmin={isAdmin}
             onOpenAdmin={() => setTab("admin")}
           />
-          <RangeUsageCard range={range} />
-          {peopleVisible && <RangeHighlights range={range} onOpen={setTab} />}
+          <RangeSummary range={range} onOpen={setTab} />
         </>
       )}
 
@@ -3360,7 +3152,6 @@ export default function App() {
             <AgentsTab
               key={range.days}
               agentData={range}
-              sourceLabel={rangeLabel}
               isAdmin={isAdmin}
               onOpenAdmin={() => setTab("admin")}
             />
@@ -3373,7 +3164,6 @@ export default function App() {
           >
             <FeaturesTab
               agentData={range}
-              sourceLabel={rangeLabel}
               isAdmin={isAdmin}
               onOpenAdmin={() => setTab("admin")}
             />
@@ -3416,7 +3206,8 @@ export default function App() {
       <Glossary />
 
       <footer className="foot">
-        All numbers and names come from exports uploaded by an admin.
+        Numbers and names come from Atlassian Administration exports. Nothing is
+        fetched live.
       </footer>
 
       {showSummary && (
