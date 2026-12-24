@@ -45,7 +45,7 @@ Everything is stored in Forge storage on Atlassian. **Admin → Delete all data*
 
 ```bash
 npm install
-cd static/hello-world && npm install && npm run build && cd ../..
+cd static/app && npm install && npm run build && cd ../..
 forge lint
 forge deploy -e production
 forge install --upgrade -e production   # needed once: the scopes changed

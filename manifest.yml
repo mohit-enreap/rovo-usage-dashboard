@@ -16,7 +16,7 @@ modules:
       handler: index.reportPersonalData
 resources:
   - key: main
-    path: static/hello-world/build
+    path: static/app/build
 app:
   runtime:
     name: nodejs24.x
